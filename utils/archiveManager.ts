@@ -8,6 +8,7 @@
  * - Readers remain pinned to the consistent active generation during staging
  */
 
+import { Database } from "bun:sqlite";
 import {
   getAppArchiveDir,
   getArchiveRegistryPath,
@@ -20,7 +21,7 @@ import type {
 } from "../models/learning";
 import { TOKEN_MAGIC } from "../models/token";
 import type { VqInvertedIndexEngine } from "./vqInvertedIndex";
-import type { CompressedTokenSearchEngine } from "./zipEngine";
+import { CompressedTokenSearchEngine } from "./zipEngine";
 
 export {
   getAppArchiveDir,
@@ -318,14 +319,38 @@ export async function resolveTokenArchive(
 
 
 
+export interface ImmutableArchiveGeneration {
+  readonly generation: number;
+  readonly zipPath: string;
+  readonly crc32Hex: string;
+  readonly swappedAt: string;
+  readonly searchEngine: CompressedTokenSearchEngine;
+  activeReaders: number;
+  retired: boolean;
+  readonly ownsFile: boolean;
+}
+
+export interface PersistedGenerationPointer {
+  generation: number;
+  zipPath: string;
+  crc32Hex: string;
+  swappedAt: string;
+}
+
 export class ArchiveManager {
   private generation = 1;
   private activeZipPath: string;
   private stagingZipPath: string;
+  private dataDirPath: string;
+  private generationsDir: string;
+  private stateDbPath: string;
+  private stateDb: Database | null = null;
   private searchEngine: CompressedTokenSearchEngine;
   private invertedIndex?: VqInvertedIndexEngine;
   private lastSwappedAt: string;
   private activeCrc32Hex = "00000000";
+  private currentGeneration: ImmutableArchiveGeneration;
+  private pendingLegacySync: (() => Promise<void>) | null = null;
 
   constructor(
     searchEngine: CompressedTokenSearchEngine,
@@ -335,19 +360,143 @@ export class ArchiveManager {
     this.searchEngine = searchEngine;
     this.activeZipPath = activeZipPath;
     this.stagingZipPath = `${activeZipPath}.staging`;
+    this.dataDirPath = (
+      searchEngine.getDataDirPath ? searchEngine.getDataDirPath() : "./data"
+    )
+      .replace(/\\/g, "/")
+      .replace(/\/+$/, "");
+    this.generationsDir = `${this.dataDirPath}/generations`;
+    this.stateDbPath = `${this.dataDirPath}/archive_state.sqlite`;
     this.invertedIndex = invertedIndex;
     this.lastSwappedAt = new Date().toISOString();
+    this.currentGeneration = {
+      generation: this.generation,
+      zipPath: this.activeZipPath,
+      crc32Hex: this.activeCrc32Hex,
+      swappedAt: this.lastSwappedAt,
+      searchEngine: this.searchEngine,
+      activeReaders: 0,
+      retired: false,
+      ownsFile: false,
+    };
+  }
+
+  private getStateDb(): Database | null {
+    if (this.stateDb) return this.stateDb;
+    try {
+      const db = new Database(this.stateDbPath, { create: true });
+      db.run("PRAGMA journal_mode = WAL;");
+      db.run("PRAGMA synchronous = NORMAL;");
+      db.run(`
+        CREATE TABLE IF NOT EXISTS active_generation (
+          id INTEGER PRIMARY KEY CHECK (id = 1),
+          generation INTEGER NOT NULL,
+          zip_path TEXT NOT NULL,
+          crc32_hex TEXT NOT NULL,
+          swapped_at TEXT NOT NULL
+        )
+      `);
+      this.stateDb = db;
+      return db;
+    } catch {
+      return null;
+    }
+  }
+
+  private persistGenerationPointer(ptr: PersistedGenerationPointer): void {
+    const db = this.getStateDb();
+    if (!db) return;
+    try {
+      const tx = db.transaction(() => {
+        db.run(
+          `INSERT OR REPLACE INTO active_generation (id, generation, zip_path, crc32_hex, swapped_at)
+           VALUES (1, ?, ?, ?, ?)`,
+          [ptr.generation, ptr.zipPath, ptr.crc32Hex, ptr.swappedAt],
+        );
+      });
+      tx();
+    } catch { }
+  }
+
+  public getPersistedGenerationPointer(): PersistedGenerationPointer | null {
+    const db = this.getStateDb();
+    if (!db) return null;
+    try {
+      const row = db
+        .query(
+          "SELECT generation, zip_path, crc32_hex, swapped_at FROM active_generation WHERE id = 1",
+        )
+        .get() as
+        | { generation: number; zip_path: string; crc32_hex: string; swapped_at: string }
+        | null;
+      if (!row) return null;
+      return {
+        generation: row.generation,
+        zipPath: row.zip_path,
+        crc32Hex: row.crc32_hex,
+        swappedAt: row.swapped_at,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  public closeStateDb(): void {
+    if (this.stateDb) {
+      try {
+        this.stateDb.close();
+      } catch { }
+      this.stateDb = null;
+    }
+  }
+
+  private cleanupRetiredGeneration(gen: ImmutableArchiveGeneration): void {
+    if (!gen.retired || gen.activeReaders > 0) return;
+    if (gen.ownsFile) {
+      Bun.file(gen.zipPath)
+        .delete()
+        .catch(() => { });
+    } else if (this.pendingLegacySync) {
+      const syncFn = this.pendingLegacySync;
+      this.pendingLegacySync = null;
+      syncFn().catch(() => { });
+    }
+  }
+
+  /**
+   * Acquires a reference-counted handle to the current immutable ArchiveGeneration snapshot.
+   * Callers MUST invoke `release()` (typically in `finally` or stream `cancel`/`close`) so
+   * retired generation files can be safely garbage-collected after all readers drain.
+   */
+  public acquireGeneration(): { snapshot: ImmutableArchiveGeneration; release: () => void } {
+    const snapshot = this.currentGeneration;
+    snapshot.activeReaders++;
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      snapshot.activeReaders = Math.max(0, snapshot.activeReaders - 1);
+      this.cleanupRetiredGeneration(snapshot);
+    };
+    return { snapshot, release };
+  }
+
+  public getActiveGenerationSnapshot(): ImmutableArchiveGeneration {
+    return this.currentGeneration;
   }
 
   public getGenerationState(): ArchiveGenerationState {
-    const isZip = this.searchEngine.isZipMode ? this.searchEngine.isZipMode() : Bun.env.APP_ZIP_USE !== "false";
+    const snap = this.currentGeneration;
+    const isZip = snap.searchEngine.isZipMode
+      ? snap.searchEngine.isZipMode()
+      : Bun.env.APP_ZIP_USE !== "false";
     return {
-      generation: this.generation,
-      activeZipPath: isZip ? this.activeZipPath : (this.searchEngine.getDataDirPath ? this.searchEngine.getDataDirPath() : "./data"),
-      totalTokens: this.searchEngine.getCount(),
-      archiveSizeBytes: this.searchEngine.archiveSizeBytes,
-      archiveCrc32Hex: this.activeCrc32Hex,
-      swappedAt: this.lastSwappedAt,
+      generation: snap.generation,
+      activeZipPath: isZip ? snap.zipPath : this.dataDirPath,
+      totalTokens: snap.searchEngine.getCount(),
+      archiveSizeBytes: snap.searchEngine.archiveSizeBytes,
+      archiveCrc32Hex: snap.crc32Hex,
+      swappedAt: snap.swappedAt,
     };
   }
 
@@ -529,37 +678,86 @@ export class ArchiveManager {
       };
     }
 
-    // Phase 3: Atomic swap
+    // Phase 3: Blue/Green immutable generation swap + SQLite WAL active pointer
+    const nextGenNumber = this.generation + 1;
+    const genZipPath = `${this.generationsDir}/tokens.gen-${nextGenNumber}-${Date.now()}.zip`;
     try {
-      // Overwrite active archive with validated staging bytes
-      await Bun.write(this.activeZipPath, archiveBytes);
+      // 3a. Materialize immutable generation file & build isolated SearchEngine off to the side
+      await Bun.write(genZipPath, archiveBytes);
+      const nextEngine = new CompressedTokenSearchEngine(genZipPath, {
+        useZip: true,
+        dataDirPath: this.dataDirPath,
+      });
+      await nextEngine.buildIndex();
+
+      const swappedAt = new Date().toISOString();
+      const nextSnapshot: ImmutableArchiveGeneration = {
+        generation: nextGenNumber,
+        zipPath: genZipPath,
+        crc32Hex: validation.crc32Hex,
+        swappedAt,
+        searchEngine: nextEngine,
+        activeReaders: 0,
+        retired: false,
+        ownsFile: true,
+      };
+
+      // 3b. Atomically commit active generation pointer in SQLite WAL & swap RAM reference
+      this.persistGenerationPointer({
+        generation: nextGenNumber,
+        zipPath: genZipPath,
+        crc32Hex: validation.crc32Hex,
+        swappedAt,
+      });
+
+      const prevSnapshot = this.currentGeneration;
+      this.currentGeneration = nextSnapshot;
+      this.generation = nextGenNumber;
+      this.lastSwappedAt = swappedAt;
+      this.activeCrc32Hex = validation.crc32Hex;
+
+      // Mark previous generation retired; file is deleted once all pinned readers drain
+      prevSnapshot.retired = true;
+      this.cleanupRetiredGeneration(prevSnapshot);
+
+      // 3c. Clean staging & keep legacy activeZipPath + shared searchEngine/invertedIndex synchronized.
+      // If Gen 1 (which shares activeZipPath) still has pinned readers, defer overwriting activeZipPath
+      // until those readers drain so in-flight Gen 1 streams never observe torn reads.
       try {
         await Bun.file(this.stagingZipPath).delete();
       } catch { }
 
-      // Rebuild search engine and inverted index on active archive
-      await this.searchEngine.buildIndex();
-      if (this.invertedIndex) {
-        await this.invertedIndex.syncTokens(this.searchEngine.getAllEntries());
-      }
+      const syncLegacyActive = async () => {
+        await Bun.write(this.activeZipPath, archiveBytes);
+        await this.searchEngine.buildIndex();
+      };
 
-      this.generation++;
-      this.lastSwappedAt = new Date().toISOString();
-      this.activeCrc32Hex = validation.crc32Hex;
+      if (!prevSnapshot.ownsFile && prevSnapshot.activeReaders > 0) {
+        this.pendingLegacySync = syncLegacyActive;
+      } else {
+        this.pendingLegacySync = null;
+        await syncLegacyActive();
+      }
+      if (this.invertedIndex) {
+        await this.invertedIndex.syncTokens(nextEngine.getAllEntries());
+      }
 
       return {
         success: true,
         generation: this.generation,
-        totalTokens: this.searchEngine.getCount(),
-        archiveSizeBytes: this.searchEngine.archiveSizeBytes,
+        totalTokens: nextEngine.getCount(),
+        archiveSizeBytes: nextEngine.archiveSizeBytes,
         crc32Hex: this.activeCrc32Hex,
       };
     } catch (err: any) {
+      try {
+        await Bun.file(genZipPath).delete();
+      } catch { }
       return {
         success: false,
         generation: this.generation,
-        totalTokens: this.searchEngine.getCount(),
-        archiveSizeBytes: this.searchEngine.archiveSizeBytes,
+        totalTokens: this.currentGeneration.searchEngine.getCount(),
+        archiveSizeBytes: this.currentGeneration.searchEngine.archiveSizeBytes,
         error: `Swap execution error: ${err?.message || String(err)}`,
       };
     }

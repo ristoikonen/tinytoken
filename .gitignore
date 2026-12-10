@@ -39,3 +39,13 @@ report.[0-9]_.[0-9]_.[0-9]_.[0-9]_.json
 *.zip
 !data/tokens.zip
 
+# Private cryptographic signing keys (NEVER commit)
+secrets/
+*attestation_ed25519*.json
+*.pem
+*.key
+
+# Ephemeral runtime generation state & SQLite WAL pointers
+data/generations/
+data/archive_state.sqlite*
+

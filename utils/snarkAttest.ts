@@ -25,19 +25,38 @@
 import type {
   AttestationStatus,
   EmbeddingModelId,
+  KeyTrustStatus,
   PreviewFormat,
   SnarkAttestationInfo,
+  TrustedPublicKeyRecord,
 } from "../models/token";
 import { gfPolyEval } from "./galois";
 
-export type { AttestationStatus };
+export type { AttestationStatus, KeyTrustStatus, TrustedPublicKeyRecord };
 
 const ED25519_ATTEST_MAGIC = [0x45, 0x44, 0x32, 0x35] as const; // "ED25"
-const DEFAULT_KEYPAIR_PATH = "./data/attestation_ed25519.json";
+const DEFAULT_SECRETS_KEYPAIR_PATH = "./secrets/attestation_ed25519.json";
 
-function getDefaultKeypairPath(): string {
-  const dataDir = Bun.env.APP_DATA_DIR ?? "./data";
-  return `${dataDir}/attestation_ed25519.json`;
+/**
+ * Resolves the private signing key file path STRICTLY outside archive data (`./data`).
+ * Production deployments should set `TOKEN_ATTESTATION_PRIVATE_JWK` or `TOKEN_ATTESTATION_KEY_FILE`
+ * (e.g. `/etc/tinytoken/attestation_ed25519.json`, mode 0600).
+ */
+export function getSigningKeyFilePath(): string {
+  const configured = Bun.env.TOKEN_ATTESTATION_KEY_FILE?.trim();
+  if (configured) return configured;
+  return DEFAULT_SECRETS_KEYPAIR_PATH;
+}
+
+/**
+ * Resolves the public-only trusted key registry path (contains NO private keys).
+ * Safe to store alongside archive data and distribute for verifying historical & active tokens.
+ */
+export function getTrustedPublicKeysPath(): string {
+  const configured = Bun.env.TOKEN_TRUSTED_PUBLIC_KEYS_FILE?.trim();
+  if (configured) return configured;
+  const dataDir = (Bun.env.APP_DATA_DIR ?? "./data").replace(/\\/g, "/").replace(/\/+$/, "");
+  return `${dataDir}/trusted_public_keys.json`;
 }
 const TRANSCRIPT_DOMAIN = new TextEncoder().encode("TinyToken-Ed25519-Attest-v3\0"); // 28 bytes
 
@@ -83,6 +102,7 @@ export interface VerifyAttestationInputs extends OriginCommitmentInputs {
   previewBytes: Uint8Array; // Section III slice from raw token
   envelopeBoundsValid?: boolean;
   trustedPublicKeyRaw?: Uint8Array;
+  trustedKeys?: TrustedPublicKeyRecord[];
 }
 
 export function bytesToHex(bytes: Uint8Array): string {
@@ -245,15 +265,9 @@ async function loadOrInitAuthorityKeys(): Promise<AuthorityAttestationKeys> {
     };
   }
 
-  // 3. Persisted local authority keypair
-  const keyPath = getDefaultKeypairPath();
-  let keyFile = Bun.file(keyPath);
-  if (!(await keyFile.exists()) && keyPath !== DEFAULT_KEYPAIR_PATH) {
-    const fallback = Bun.file(DEFAULT_KEYPAIR_PATH);
-    if (await fallback.exists()) {
-      keyFile = fallback;
-    }
-  }
+  // 3. Persisted local authority keypair (stored separately from ./data archive directory)
+  const keyPath = getSigningKeyFilePath();
+  const keyFile = Bun.file(keyPath);
   if (await keyFile.exists()) {
     try {
       const saved = (await keyFile.json()) as PersistedKeyFile;
@@ -281,7 +295,7 @@ async function loadOrInitAuthorityKeys(): Promise<AuthorityAttestationKeys> {
     }
   }
 
-  // 4. First-run bootstrap: generate Ed25519 authority keypair and persist
+  // 4. First-run bootstrap: generate Ed25519 authority keypair and persist outside archive data
   const generated = await generateAttestationKeyPair();
   const privateKeyJwk = await crypto.subtle.exportKey("jwk", generated.privateKey!);
   const record: PersistedKeyFile = {
@@ -300,11 +314,161 @@ async function loadOrInitAuthorityKeys(): Promise<AuthorityAttestationKeys> {
   return generated;
 }
 
+export function resetAuthorityKeyCache(): void {
+  cachedAuthorityKeysPromise = null;
+}
+
 export function getAuthorityAttestationKeys(): Promise<AuthorityAttestationKeys> {
   if (!cachedAuthorityKeysPromise) {
     cachedAuthorityKeysPromise = loadOrInitAuthorityKeys();
   }
   return cachedAuthorityKeysPromise;
+}
+
+/**
+ * Loads the public-only key trust registry (`trusted_public_keys.json`).
+ * Retains active, retired, and compromised public keys for historical verification.
+ */
+export async function loadTrustedPublicKeys(
+  registryPath = getTrustedPublicKeysPath(),
+): Promise<TrustedPublicKeyRecord[]> {
+  const file = Bun.file(registryPath);
+  if (!(await file.exists())) return [];
+  try {
+    const parsed = (await file.json()) as unknown;
+    const rawList = Array.isArray(parsed)
+      ? parsed
+      : parsed && typeof parsed === "object" && Array.isArray((parsed as { keys?: unknown }).keys)
+        ? (parsed as { keys: unknown[] }).keys
+        : [];
+    const valid: TrustedPublicKeyRecord[] = [];
+    for (const item of rawList) {
+      if (!item || typeof item !== "object") continue;
+      const rec = item as Partial<TrustedPublicKeyRecord>;
+      if (
+        typeof rec.publicKeyHex !== "string" ||
+        !/^[0-9a-fA-F]{64}$/.test(rec.publicKeyHex)
+      ) {
+        continue;
+      }
+      const status: KeyTrustStatus =
+        rec.status === "active" || rec.status === "retired" || rec.status === "compromised"
+          ? rec.status
+          : "retired";
+      const pubBytes = Uint8Array.fromHex(rec.publicKeyHex);
+      valid.push({
+        keyIdHex:
+          typeof rec.keyIdHex === "string" && /^[0-9a-fA-F]{16}$/.test(rec.keyIdHex)
+            ? rec.keyIdHex.toLowerCase()
+            : computeKeyId(pubBytes).toHex(),
+        publicKeyHex: rec.publicKeyHex.toLowerCase(),
+        status,
+        ...(rec.label ? { label: String(rec.label) } : {}),
+        createdAt: typeof rec.createdAt === "string" ? rec.createdAt : new Date().toISOString(),
+        ...(rec.revokedAt ? { revokedAt: String(rec.revokedAt) } : {}),
+        ...(rec.compromiseReason ? { compromiseReason: String(rec.compromiseReason) } : {}),
+      });
+    }
+    return valid;
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Persists the public-only key trust registry. Never serializes private key material.
+ */
+export async function saveTrustedPublicKeys(
+  records: TrustedPublicKeyRecord[],
+  registryPath = getTrustedPublicKeysPath(),
+): Promise<void> {
+  const sanitized: TrustedPublicKeyRecord[] = records.map((r) => ({
+    keyIdHex: r.keyIdHex.toLowerCase(),
+    publicKeyHex: r.publicKeyHex.toLowerCase(),
+    status: r.status,
+    ...(r.label ? { label: r.label } : {}),
+    createdAt: r.createdAt,
+    ...(r.revokedAt ? { revokedAt: r.revokedAt } : {}),
+    ...(r.compromiseReason ? { compromiseReason: r.compromiseReason } : {}),
+  }));
+  await Bun.write(
+    registryPath,
+    JSON.stringify(
+      {
+        protocol: "ED25519-MERKLE-GF28-v3",
+        updatedAt: new Date().toISOString(),
+        keys: sanitized,
+      },
+      null,
+      2,
+    ),
+  );
+}
+
+/**
+ * Generates a fresh Ed25519 signing keypair, writes the private key strictly to `keyFilePath`
+ * (separate from archive data), demotes prior active keys in the public registry to `retired`
+ * or `compromised` (retaining their public keys for historical verification), and registers
+ * the new public key as `active`.
+ */
+export async function rotateAuthoritySigningKey(options: {
+  keyFilePath?: string;
+  registryPath?: string;
+  previousStatus?: "retired" | "compromised";
+  compromiseReason?: string;
+  label?: string;
+} = {}): Promise<{
+  keys: AuthorityAttestationKeys;
+  keyFilePath: string;
+  registryPath: string;
+  publicRecord: TrustedPublicKeyRecord;
+}> {
+  const keyFilePath = options.keyFilePath ?? getSigningKeyFilePath();
+  const registryPath = options.registryPath ?? getTrustedPublicKeysPath();
+  const previousStatus = options.previousStatus ?? "retired";
+  const now = new Date().toISOString();
+
+  const existing = await loadTrustedPublicKeys(registryPath);
+  const updated: TrustedPublicKeyRecord[] = existing.map((rec) => {
+    if (rec.status !== "active") return rec;
+    return {
+      ...rec,
+      status: previousStatus,
+      revokedAt: now,
+      ...(previousStatus === "compromised" && options.compromiseReason
+        ? { compromiseReason: options.compromiseReason }
+        : {}),
+    };
+  });
+
+  const generated = await generateAttestationKeyPair();
+  const privateKeyJwk = await crypto.subtle.exportKey("jwk", generated.privateKey!);
+  const keyIdHex = generated.keyIdBytes.toHex();
+  const publicKeyHex = generated.publicKeyRaw.toHex();
+
+  const persisted: PersistedKeyFile = {
+    protocol: "ED25519-MERKLE-GF28-v3",
+    keyIdHex,
+    publicKeyHex,
+    privateKeyJwk,
+    createdAt: now,
+  };
+  await Bun.write(keyFilePath, JSON.stringify(persisted, null, 2));
+
+  const publicRecord: TrustedPublicKeyRecord = {
+    keyIdHex,
+    publicKeyHex,
+    status: "active",
+    ...(options.label ? { label: options.label } : {}),
+    createdAt: now,
+  };
+  updated.push(publicRecord);
+  await saveTrustedPublicKeys(updated, registryPath);
+
+  importedPublicKeyCache.set(publicKeyHex, generated.publicKey);
+  cachedAuthorityKeysPromise = Promise.resolve(generated);
+
+  return { keys: generated, keyFilePath, registryPath, publicRecord };
 }
 
 /**
@@ -446,12 +610,35 @@ export async function verifySnarkAttestationStub(
   );
   const merkleRootOk = constantTimeBytesEqual(actualMerkleRoot, merkleRoot);
 
-  // 3. Trusted authority public key verification
-  // If caller doesn't supply a trusted public key, trustedIssuer is strictly false (does not imply trusted issuer)
-  const hasTrustedKey = inputs.trustedPublicKeyRaw !== undefined;
-  const trustedIssuer = hasTrustedKey
-    ? constantTimeBytesEqual(stubPublicKeyRaw, inputs.trustedPublicKeyRaw!)
-    : false;
+  // 3. Trusted authority public key / trust registry verification
+  // If caller doesn't supply a trusted key or registry, trustedIssuer is strictly false.
+  const hasTrustedSingleKey = inputs.trustedPublicKeyRaw !== undefined;
+  const hasTrustedRegistry = Array.isArray(inputs.trustedKeys) && inputs.trustedKeys.length > 0;
+  const hasTrustConstraint = hasTrustedSingleKey || hasTrustedRegistry;
+
+  let matchedRecord: TrustedPublicKeyRecord | undefined;
+  if (hasTrustedRegistry) {
+    for (const rec of inputs.trustedKeys!) {
+      if (!/^[0-9a-fA-F]{64}$/.test(rec.publicKeyHex)) continue;
+      const recBytes = Uint8Array.fromHex(rec.publicKeyHex);
+      if (constantTimeBytesEqual(stubPublicKeyRaw, recBytes)) {
+        matchedRecord = rec;
+        break;
+      }
+    }
+  }
+
+  const signerKeyStatus: KeyTrustStatus | undefined = matchedRecord?.status;
+  const compromisedSigner = signerKeyStatus === "compromised";
+
+  let trustedIssuer = false;
+  if (matchedRecord) {
+    // Compromised historical keys are retained for provenance inspection, NEVER trusted as valid issuers
+    trustedIssuer = matchedRecord.status === "active" || matchedRecord.status === "retired";
+  } else if (hasTrustedSingleKey) {
+    trustedIssuer = constantTimeBytesEqual(stubPublicKeyRaw, inputs.trustedPublicKeyRaw!);
+  }
+
   const expectedKeyId = computeKeyId(stubPublicKeyRaw);
   const keyIdOk = constantTimeBytesEqual(stubKeyId, expectedKeyId);
 
@@ -504,6 +691,8 @@ export async function verifySnarkAttestationStub(
     trustedIssuer,
     merkleValid,
     envelopeValid,
+    ...(signerKeyStatus ? { signerKeyStatus } : {}),
+    ...(compromisedSigner ? { compromisedSigner: true } : {}),
   };
 
   const allValid =
@@ -512,12 +701,14 @@ export async function verifySnarkAttestationStub(
     envelopeValid &&
     keyIdOk &&
     polyOk &&
-    (!hasTrustedKey || trustedIssuer);
+    !compromisedSigner &&
+    (!hasTrustConstraint || trustedIssuer);
 
   let failureReason: string | undefined;
   if (!allValid) {
     if (!signatureVerified) failureReason = "ed25519_signature_invalid";
-    else if (hasTrustedKey && !trustedIssuer) failureReason = "untrusted_signer_public_key";
+    else if (compromisedSigner) failureReason = "signer_key_compromised";
+    else if (hasTrustConstraint && !trustedIssuer) failureReason = "untrusted_signer_public_key";
     else if (!envelopeValid) failureReason = "token_envelope_length_mismatch";
     else if (!originHeaderOk) failureReason = "origin_header_commitment_mismatch";
     else if (!vqGridOk) failureReason = "vq_grid_commitment_mismatch";
@@ -535,6 +726,8 @@ export async function verifySnarkAttestationStub(
     valid: allValid,
     signatureVerified,
     trustedKeyMatch: trustedIssuer,
+    ...(signerKeyStatus ? { signerKeyStatus } : {}),
+    ...(compromisedSigner ? { compromisedSigner: true } : {}),
     attestationStatus,
     sectionsVerified: {
       originHeader: originHeaderOk,

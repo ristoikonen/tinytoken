@@ -201,7 +201,7 @@ async function ensureDataDirectory(targetDir: string, zipPath: string): Promise<
     { src: "./data/manual_token_registry.json", dst: `${targetDir}/manual_token_registry.json` },
     { src: "./data/object_registry.json", dst: `${targetDir}/object_registry.json` },
     { src: "./data/learning_evidence.json", dst: `${targetDir}/learning_evidence.json` },
-    { src: "./data/attestation_ed25519.json", dst: `${targetDir}/attestation_ed25519.json` },
+    { src: "./data/trusted_public_keys.json", dst: `${targetDir}/trusted_public_keys.json` },
   ];
 
   for (const { src, dst } of filesToSeed) {
@@ -274,11 +274,22 @@ async function initIndex(): Promise<void> {
 
 // Unified API Route Dispatcher
 async function handleApiRoute(path: string, req: BunRequest, url: URL): Promise<Response> {
+  // Default-deny security guard for ALL state-mutating API methods (defense-in-depth)
+  if (req.method !== "GET" && req.method !== "HEAD" && req.method !== "OPTIONS") {
+    const allowedContentTypes =
+      path === "/api/archive/swap"
+        ? ["application/zip", "application/octet-stream", "multipart/form-data"]
+        : ["application/json"];
+    const forbidden = verifySameOriginMutation(req, allowedContentTypes);
+    if (forbidden) return forbidden;
+  }
+
   if (path.startsWith("/api/v1/archives")) {
     const res = await streamingArchiveHandlers.handleRoute(path, req, url);
     if (res) return res;
   }
   if (path === "/api/stats") return apiHandlers.handleStats();
+  if (path === "/api/collections" && req.method === "GET") return apiHandlers.handleListCollections();
   if (path === "/api/codebook") return apiHandlers.handleCodebook();
   if (path === "/api/registry") return apiHandlers.handleGetRegistry();
   if (path === "/api/objects") return apiHandlers.handleGetObjectAnnotations();
@@ -351,11 +362,11 @@ async function handleApiRoute(path: string, req: BunRequest, url: URL): Promise<
   }
 
   if (path.startsWith("/api/image/") && req.method === "GET") {
-    return apiHandlers.handleGetSourceImage(decodeURIComponent(path.slice("/api/image/".length)));
+    return apiHandlers.handleGetSourceImage(decodeURIComponent(path.slice("/api/image/".length)), req);
   }
 
   if (path.startsWith("/api/document/") && req.method === "GET") {
-    return apiHandlers.handleGetSourceDocument(decodeURIComponent(path.slice("/api/document/".length)));
+    return apiHandlers.handleGetSourceDocument(decodeURIComponent(path.slice("/api/document/".length)), req);
   }
 
   return errorResponse("Not Found", 404, false);

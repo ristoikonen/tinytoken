@@ -46,6 +46,7 @@ import {
   generateSnarkAttestationStub,
   verifySnarkAttestationStub,
   type AuthorityAttestationKeys,
+  type TrustedPublicKeyRecord,
 } from "./snarkAttest";
 
 export interface EncodeTokenInput {
@@ -67,6 +68,7 @@ export interface EncodeTokenInput {
 
 export interface DecodeTokenOptions {
   trustedPublicKeyRaw?: Uint8Array;
+  trustedKeys?: TrustedPublicKeyRecord[];
 }
 
 const UUID_REGEX =
@@ -536,6 +538,7 @@ export async function decodeBinaryToken(
     previewBytes,
     envelopeBoundsValid,
     trustedPublicKeyRaw: options?.trustedPublicKeyRaw,
+    trustedKeys: options?.trustedKeys,
   });
 
   // 4. Unpack Section II Metadata & OCR (guarded if Section II was tampered/corrupted)
@@ -657,7 +660,14 @@ export async function validateBinaryToken(
     );
   }
 
-  if (options?.trustedPublicKeyRaw && !attest.attestationStatus?.trustedIssuer) {
+  if (attest.attestationStatus?.compromisedSigner) {
+    throw new Error("Token signer key is marked compromised");
+  }
+
+  if (
+    (options?.trustedPublicKeyRaw || (options?.trustedKeys && options.trustedKeys.length > 0)) &&
+    !attest.attestationStatus?.trustedIssuer
+  ) {
     throw new Error("Token signer public key does not match trusted public key");
   }
 

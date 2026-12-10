@@ -327,11 +327,25 @@ export interface TokenMetadataPayload {
   };
 }
 
+export type KeyTrustStatus = "active" | "retired" | "compromised";
+
+export interface TrustedPublicKeyRecord {
+  keyIdHex: string;         // 8-byte key ID (16 hex chars)
+  publicKeyHex: string;     // 32-byte raw Ed25519 public key (64 hex chars) — NEVER private key material
+  status: KeyTrustStatus;
+  label?: string;
+  createdAt: string;        // ISO 8601 UTC
+  revokedAt?: string;       // ISO 8601 UTC when retired or marked compromised
+  compromiseReason?: string;
+}
+
 export interface AttestationStatus {
   signatureValid: boolean;
   trustedIssuer: boolean;
   merkleValid: boolean;
   envelopeValid: boolean;
+  signerKeyStatus?: KeyTrustStatus;
+  compromisedSigner?: boolean;
 }
 
 export interface SnarkAttestationInfo {
@@ -339,6 +353,8 @@ export interface SnarkAttestationInfo {
   valid: boolean;
   signatureVerified: boolean;
   trustedKeyMatch: boolean;
+  signerKeyStatus?: KeyTrustStatus;
+  compromisedSigner?: boolean;
   attestationStatus?: AttestationStatus;
   sectionsVerified: {
     originHeader: boolean;

@@ -15,8 +15,10 @@ import { applyHomomorphicMaskGF28 } from "../utils/galois";
 import { previewFormatToLabel, previewFormatToMime } from "../utils/imagePreview";
 import type { Win11TokenPipeline } from "../utils/indexer";
 import {
+  authorizeOriginalAssetAccess,
   errorResponse,
   fileResponse,
+  getOriginalAssetAccessMode,
   jsonResponse,
   verifySameOriginMutation,
 } from "../utils/response";
@@ -33,6 +35,11 @@ import {
   visualTraitRegistry,
 } from "../utils/visualTraitRegistry";
 import type { ArchiveManager } from "../utils/archiveManager";
+import {
+  isArbitraryPathSelectionAllowed,
+  listPublicCollections,
+  resolveCollectionPath,
+} from "../utils/collections";
 import type { VqInvertedIndexEngine } from "../utils/vqInvertedIndex";
 import {
   buildNativeTokenZipBuffer,
@@ -56,6 +63,20 @@ export class TokenApiHandlers {
   }
 
   /**
+   * GET /api/collections
+   * Lists configured logical storage collections without exposing physical server paths.
+   */
+  public async handleListCollections(): Promise<Response> {
+    const dataDir = this.engine.getDataDirPath ? this.engine.getDataDirPath() : undefined;
+    const collections = await listPublicCollections(dataDir);
+    return jsonResponse({
+      success: true,
+      allowArbitraryPaths: isArbitraryPathSelectionAllowed(),
+      collections,
+    });
+  }
+
+  /**
    * GET /api/stats
    */
   public handleStats(): Response {
@@ -72,6 +93,7 @@ export class TokenApiHandlers {
     const dinoRamBytes = entries.length * 384;
     const bgeRamBytes = entries.length * 384;
 
+    const originalAssetAccess = getOriginalAssetAccessMode();
     return jsonResponse({
       success: true,
       engine: "TinyToken GF(2^8) + DINOv3-384B + BGE-384B + VQ-16x16 + SHARK/SNARK v1",
@@ -90,6 +112,10 @@ export class TokenApiHandlers {
       codebookSize: VQ_CODEBOOK.length,
       useMyGooglePhotos: Bun.env.USE_MY_GOOGLE_PHOTOS === "true",
       appZipUse: this.engine.isZipMode ? this.engine.isZipMode() : Bun.env.APP_ZIP_USE !== "false",
+      originalAssetAccess,
+      capabilities: {
+        originalAssets: originalAssetAccess !== "disabled",
+      },
     });
   }
 
@@ -264,6 +290,8 @@ export class TokenApiHandlers {
         vqHex: vqGridToHex(decoded.vqIndices),
         metadata: {
           ...decoded.metadata,
+          sourcePath:
+            getOriginalAssetAccessMode() === "disabled" ? "" : decoded.metadata.sourcePath,
           ocrText: redactImageDirForDisplay(decoded.metadata.ocrText),
         },
         byteMap: decoded.byteMap,
@@ -291,6 +319,9 @@ export class TokenApiHandlers {
    * Teaches an object by mapping the selected region & centroids to a named label.
    */
   public async handleTeachObject(id: string, req: Request): Promise<Response> {
+    const forbidden = verifySameOriginMutation(req);
+    if (forbidden) return forbidden;
+
     try {
       const body = (await req.json()) as {
         label?: string;
@@ -450,7 +481,10 @@ export class TokenApiHandlers {
    * GET /api/image/:name
    * Streams the original full-resolution image from `./images` using Bun.file().
    */
-  public async handleGetSourceImage(name: string): Promise<Response> {
+  public async handleGetSourceImage(name: string, req?: Request): Promise<Response> {
+    const denied = authorizeOriginalAssetAccess(req);
+    if (denied) return denied;
+
     const safeName = this.sanitizeFilename(name);
     if (!safeName) {
       return errorResponse("Invalid image filename", 400);
@@ -468,7 +502,10 @@ export class TokenApiHandlers {
    * GET /api/document/:name
    * Streams the original document from `./documents` using Bun.file().
    */
-  public async handleGetSourceDocument(name: string): Promise<Response> {
+  public async handleGetSourceDocument(name: string, req?: Request): Promise<Response> {
+    const denied = authorizeOriginalAssetAccess(req);
+    if (denied) return denied;
+
     const safeName = this.sanitizeFilename(name);
     if (!safeName) {
       return errorResponse("Invalid document filename", 400);
@@ -556,10 +593,29 @@ export class TokenApiHandlers {
     }
 
     let overrideDir: string | undefined;
+    let resolvedCollectionId: string | undefined;
     if (req && req.headers.get("content-type")?.includes("application/json")) {
       try {
-        const body = (await req.json()) as { sourceDirectory?: string };
-        if (body.sourceDirectory && typeof body.sourceDirectory === "string") {
+        const body = (await req.json()) as {
+          collectionId?: string;
+          subPath?: string;
+          sourceDirectory?: string;
+        };
+        if (body.collectionId && typeof body.collectionId === "string") {
+          const dataDir = this.engine.getDataDirPath ? this.engine.getDataDirPath() : undefined;
+          const resolved = await resolveCollectionPath(body.collectionId, body.subPath, dataDir);
+          if (!resolved.ok) {
+            return errorResponse(resolved.error, resolved.status);
+          }
+          overrideDir = resolved.path;
+          resolvedCollectionId = resolved.collection.id;
+        } else if (body.sourceDirectory && typeof body.sourceDirectory === "string") {
+          if (!isArbitraryPathSelectionAllowed()) {
+            return errorResponse(
+              "Physical sourceDirectory paths are disabled in this deployment. Provide a logical 'collectionId' from GET /api/collections.",
+              403,
+            );
+          }
           overrideDir = body.sourceDirectory.trim().replace(/\\/g, "/");
         }
       } catch {}
@@ -584,6 +640,7 @@ export class TokenApiHandlers {
 
       return jsonResponse({
         success: true,
+        ...(resolvedCollectionId ? { collectionId: resolvedCollectionId } : {}),
         sourceDirectory: redactImageDirForDisplay(this.imageDir),
         imageDirectory: this.imageDir,
         documentDirectory: this.documentDir,
@@ -614,9 +671,21 @@ export class TokenApiHandlers {
       return errorResponse("Another archive write or rebuild is currently in progress", 409);
     }
 
-    let body: { folders?: string[]; tokenIds?: string[]; archiveName?: string } = {};
+    let body: {
+      collectionIds?: string[];
+      subPath?: string;
+      folders?: string[];
+      tokenIds?: string[];
+      archiveName?: string;
+    } = {};
     try {
-      body = (await req.json()) as { folders?: string[]; tokenIds?: string[]; archiveName?: string };
+      body = (await req.json()) as {
+        collectionIds?: string[];
+        subPath?: string;
+        folders?: string[];
+        tokenIds?: string[];
+        archiveName?: string;
+      };
     } catch {
       return errorResponse("Invalid JSON payload for /api/archive/create", 400);
     }
@@ -629,15 +698,43 @@ export class TokenApiHandlers {
     const tokenIds = Array.isArray(body.tokenIds)
       ? body.tokenIds.map((id) => String(id || "").trim()).filter(Boolean)
       : [];
+    const collectionIds = Array.isArray(body.collectionIds)
+      ? body.collectionIds.map((id) => String(id || "").trim()).filter(Boolean)
+      : [];
     const rawFolders = Array.isArray(body.folders)
       ? body.folders.map((f) => String(f || "").trim()).filter(Boolean)
       : [];
 
-    if (tokenIds.length === 0 && rawFolders.length === 0) {
+    if (tokenIds.length === 0 && collectionIds.length === 0 && rawFolders.length === 0) {
       return errorResponse(
-        "Provide at least one folder in 'folders' or at least one token ID in 'tokenIds'",
+        "Provide at least one logical ID in 'collectionIds', one folder in 'folders', or one token ID in 'tokenIds'",
         400,
       );
+    }
+
+    // Resolve logical collectionIds first; restrict raw physical paths when ALLOW_ARBITRARY_PATHS is disabled
+    const resolvedFolders: string[] = [];
+    const resolvedCollectionIds: string[] = [];
+    if (collectionIds.length > 0) {
+      const dataDir = this.engine.getDataDirPath ? this.engine.getDataDirPath() : undefined;
+      for (const cid of collectionIds) {
+        const res = await resolveCollectionPath(cid, body.subPath, dataDir);
+        if (!res.ok) {
+          return errorResponse(res.error, res.status);
+        }
+        resolvedFolders.push(res.path);
+        resolvedCollectionIds.push(res.collection.id);
+      }
+    } else if (rawFolders.length > 0) {
+      if (!isArbitraryPathSelectionAllowed()) {
+        return errorResponse(
+          "Physical 'folders' paths are disabled in this deployment. Use logical 'collectionIds' from GET /api/collections.",
+          403,
+        );
+      }
+      for (const f of rawFolders) {
+        resolvedFolders.push(f === "APP_IMAGE_DIR" ? getAppImageDir() : f.replace(/\\/g, "/"));
+      }
     }
 
     const postProcessArchive = async (): Promise<{
@@ -717,10 +814,7 @@ export class TokenApiHandlers {
         });
       }
 
-      // Mode 2: Create archive from 1 or more folders (auto-routing images + documents)
-      const resolvedFolders = rawFolders.map((f) =>
-        f === "APP_IMAGE_DIR" ? getAppImageDir() : f.replace(/\\/g, "/"),
-      );
+      // Mode 2: Create archive from logical collections or 1+ folders (auto-routing images + documents)
       this.imageDir = resolvedFolders[0]!;
 
       const buildRes = await this.pipeline.buildTokenArchive({ folders: resolvedFolders });
@@ -738,8 +832,8 @@ export class TokenApiHandlers {
 
       return jsonResponse({
         success: true,
-        mode: "folders",
-        folders: resolvedFolders,
+        mode: resolvedCollectionIds.length > 0 ? "collections" : "folders",
+        ...(resolvedCollectionIds.length > 0 ? { collectionIds: resolvedCollectionIds } : { folders: resolvedFolders }),
         sourceDirectory: redactImageDirForDisplay(this.imageDir),
         imageDirectory: this.imageDir,
         documentDirectory: this.documentDir,

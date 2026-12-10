@@ -56,6 +56,62 @@ function constantTimeEquals(a: string, b: string): boolean {
   return diff === 0;
 }
 
+export type OriginalAssetAccessMode = "disabled" | "admin" | "public";
+
+/**
+ * Resolves deployment capability mode for serving original un-tokenized files
+ * (`GET /api/image/:name` and `GET /api/document/:name`):
+ * - `"disabled"`: Never serve raw originals (tokens + Section III previews only).
+ * - `"admin"`: Require valid `TINYTOKEN_ADMIN_TOKEN` (Bearer or `X-Admin-Token`).
+ * - `"public"`: Serve originals openly (intended for local desktop / public galleries).
+ *
+ * Defaults to `"disabled"` when `TINYTOKEN_ADMIN_TOKEN` is configured (protected deployment),
+ * and `"public"` otherwise (local desktop development).
+ */
+export function getOriginalAssetAccessMode(): OriginalAssetAccessMode {
+  const raw = Bun.env.ORIGINAL_ASSET_ACCESS?.trim().toLowerCase();
+  if (raw === "disabled" || raw === "admin" || raw === "public") {
+    return raw;
+  }
+  return Bun.env.TINYTOKEN_ADMIN_TOKEN?.trim() ? "disabled" : "public";
+}
+
+/**
+ * Verifies `TINYTOKEN_ADMIN_TOKEN` via `Authorization: Bearer <token>` or `X-Admin-Token`.
+ * Returns a `401`/`403` error Response when unauthorized, or `null` when valid.
+ */
+export function verifyAdminToken(req?: Request): Response | null {
+  const requiredToken = Bun.env.TINYTOKEN_ADMIN_TOKEN?.trim();
+  if (!requiredToken) {
+    return errorResponse("Administrator token is not configured on this server", 403);
+  }
+  if (!req) {
+    return errorResponse("Missing request context for authenticated operation", 401);
+  }
+  const authHeader = req.headers.get("authorization") ?? "";
+  const bearer = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+  const headerToken = req.headers.get("x-admin-token")?.trim() ?? "";
+  const candidate = bearer || headerToken;
+  if (!candidate || !constantTimeEquals(candidate, requiredToken)) {
+    return errorResponse("Unauthorized request", 401);
+  }
+  return null;
+}
+
+/**
+ * Enforces `ORIGINAL_ASSET_ACCESS` capability policy on `/api/image/:name` and `/api/document/:name`.
+ */
+export function authorizeOriginalAssetAccess(req?: Request): Response | null {
+  const mode = getOriginalAssetAccessMode();
+  if (mode === "disabled") {
+    return errorResponse("Original asset access is disabled in this deployment", 403);
+  }
+  if (mode === "admin") {
+    return verifyAdminToken(req);
+  }
+  return null;
+}
+
 /**
  * Guards destructive or CPU-intensive `POST` endpoints (`/api/index/rebuild`, `/api/token/:id/mutate`)
  * against cross-origin browser requests (`fetch`, `XMLHttpRequest`, `<form>`, and `mode: "no-cors"`).
@@ -69,13 +125,8 @@ export function verifySameOriginMutation(req?: Request, allowedContentTypes?: st
   // 1. Optional Admin Bearer / Header token enforcement when TINYTOKEN_ADMIN_TOKEN is configured
   const requiredToken = Bun.env.TINYTOKEN_ADMIN_TOKEN?.trim();
   if (requiredToken) {
-    const authHeader = req.headers.get("authorization") ?? "";
-    const bearer = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
-    const headerToken = req.headers.get("x-admin-token")?.trim() ?? "";
-    const candidate = bearer || headerToken;
-    if (!candidate || !constantTimeEquals(candidate, requiredToken)) {
-      return errorResponse("Unauthorized mutation request", 401);
-    }
+    const unauthorized = verifyAdminToken(req);
+    if (unauthorized) return unauthorized;
   }
 
   // 2. W3C Fetch Metadata check (browser-enforced, unspoofable from web JS)

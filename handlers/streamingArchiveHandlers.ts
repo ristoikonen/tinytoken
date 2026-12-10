@@ -112,11 +112,35 @@ export class StreamingArchiveHandlers {
       );
     }
 
-    if (!this.searchEngine) {
+    const lease = this.archiveManager ? this.archiveManager.acquireGeneration() : null;
+    const pinnedEngine = lease ? lease.snapshot.searchEngine : this.searchEngine;
+    const activeGeneration = lease ? lease.snapshot.generation : 1;
+
+    if (!pinnedEngine) {
+      lease?.release();
       return new Response("SearchEngine not initialized", { status: 503 });
     }
 
-    const allEntries = this.searchEngine.getAllEntries();
+    // Optional generation-pinned cursor check (`?generation=N`): prevents splicing across archive swaps
+    const requestedGenParam = url.searchParams.get("generation");
+    if (requestedGenParam !== null && requestedGenParam.trim() !== "") {
+      const requestedGen = Number.parseInt(requestedGenParam, 10);
+      if (Number.isNaN(requestedGen) || requestedGen !== activeGeneration) {
+        lease?.release();
+        return new Response(
+          `Archive generation mismatch: requested generation ${requestedGenParam}, active generation is ${activeGeneration}`,
+          {
+            status: 409,
+            headers: {
+              "Content-Type": "text/plain; charset=utf-8",
+              "X-TinyToken-Generation": String(activeGeneration),
+            },
+          },
+        );
+      }
+    }
+
+    const allEntries = pinnedEngine.getAllEntries();
     let startIndex = 0;
 
     // Resumable Cursor: `after` can be an integer index or a token ID
@@ -146,14 +170,16 @@ export class StreamingArchiveHandlers {
           ? allEntries.slice(startIndex, startIndex + limit)
           : allEntries.slice(startIndex);
 
-    const searchEngine = this.searchEngine;
+    // Pull-based ReadableStream respecting consumer backpressure & pinned generation lifetime
+    let index = 0;
+    const releaseLease = () => lease?.release();
 
-    // Bun Native ReadableStream producer
     const stream = new ReadableStream<Uint8Array>({
-      async start(controller) {
+      async pull(controller) {
         try {
-          for (const entry of targetEntries) {
-            const rawToken = await searchEngine.extractToken(entry.id);
+          while (index < targetEntries.length) {
+            const entry = targetEntries[index++]!;
+            const rawToken = await pinnedEngine.extractToken(entry.id);
             if (!rawToken || rawToken.byteLength < 704) continue;
 
             let payload = rawToken;
@@ -165,13 +191,19 @@ export class StreamingArchiveHandlers {
             }
 
             // 4-byte length-prefixed binary frame (Uint32LE)
-            const frame = createFramedToken(payload);
-            controller.enqueue(frame);
+            controller.enqueue(createFramedToken(payload));
+            return;
           }
+          releaseLease();
           controller.close();
         } catch (err) {
+          releaseLease();
           controller.error(err);
         }
+      },
+      cancel() {
+        index = targetEntries.length;
+        releaseLease();
       },
     });
 
@@ -180,6 +212,7 @@ export class StreamingArchiveHandlers {
         "Content-Type": "application/vnd.tinytoken.stream",
         "Transfer-Encoding": "chunked",
         "X-Archive-Id": archiveId,
+        "X-TinyToken-Generation": String(activeGeneration),
         "X-Total-Tokens": String(limit === 0 ? remainingCount : targetEntries.length),
         "X-Archive-Capacity": String(allEntries.length),
         "X-Start-Index": String(startIndex),
@@ -227,11 +260,21 @@ export class StreamingArchiveHandlers {
       );
     }
 
-    if (!this.searchEngine) {
+    const lease = this.archiveManager ? this.archiveManager.acquireGeneration() : null;
+    const pinnedEngine = lease ? lease.snapshot.searchEngine : this.searchEngine;
+    const activeGeneration = lease ? lease.snapshot.generation : 1;
+
+    if (!pinnedEngine) {
+      lease?.release();
       return new Response("SearchEngine not initialized", { status: 503 });
     }
 
-    const rawToken = await this.searchEngine.extractToken(tokenId);
+    let rawToken: Uint8Array | null;
+    try {
+      rawToken = await pinnedEngine.extractToken(tokenId);
+    } finally {
+      lease?.release();
+    }
     if (!rawToken || rawToken.byteLength < 704) {
       return new Response(`Token not found: ${tokenId}`, { status: 404 });
     }
@@ -249,6 +292,7 @@ export class StreamingArchiveHandlers {
       headers: {
         "Content-Type": "application/vnd.tinytoken.stream",
         "X-Token-Id": tokenId,
+        "X-TinyToken-Generation": String(activeGeneration),
         "X-Payload-Size": String(payload.byteLength),
         "Access-Control-Allow-Origin": "*",
       },

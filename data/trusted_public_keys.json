@@ -1,0 +1,15 @@
+{
+  "protocol": "ED25519-MERKLE-GF28-v3",
+  "updatedAt": "2026-12-10T09:40:00.000Z",
+  "keys": [
+    {
+      "keyIdHex": "37aa7cfddc67488f",
+      "publicKeyHex": "c18556f9ba03d0bec3da7a784074e098c1d13c83d69ecbe4cc2e75ebb70dcfa5",
+      "status": "compromised",
+      "label": "legacy-repo-committed-key-2026-10-30",
+      "createdAt": "2026-10-30T12:02:34.533Z",
+      "revokedAt": "2026-12-10T09:40:00.000Z",
+      "compromiseReason": "Private key material was previously committed to repository history (data/attestation_ed25519.json and temp/data/attestation_ed25519.json). Retained as public-only record for historical token inspection; do not trust new signatures."
+    }
+  ]
+}
