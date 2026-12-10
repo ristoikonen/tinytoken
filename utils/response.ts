@@ -124,6 +124,104 @@ export function verifySameOriginMutation(req?: Request, allowedContentTypes?: st
 }
 
 /**
+ * Strict Content Security Policy for TinyToken HTML documents.
+ * - `script-src 'self'` disallows inline scripts, inline event handlers, and third-party JS.
+ * - `frame-ancestors 'none'` blocks clickjacking alongside `X-Frame-Options: DENY`.
+ * - HSTS is intentionally omitted here because Caddy terminates TLS on `api.risukko.com`.
+ * - COOP/COEP/CORP are intentionally deferred unless cross-origin isolation is required.
+ */
+export const HTML_CSP_POLICY = [
+  "default-src 'none'",
+  "script-src 'self'",
+  "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+  "font-src 'self' https://fonts.gstatic.com",
+  "img-src 'self' data: blob:",
+  "connect-src 'self'",
+  "frame-src 'self'",
+  "object-src 'none'",
+  "base-uri 'none'",
+  "form-action 'self'",
+  "frame-ancestors 'none'",
+].join("; ");
+
+export const API_CSP_POLICY = "default-src 'none'; frame-ancestors 'none'";
+
+export function isCspReportOnly(): boolean {
+  return Bun.env.CSP_REPORT_ONLY === "true";
+}
+
+/**
+ * Applies baseline HTTP security headers in-place to an existing Response without
+ * consuming or cloning streaming bodies, and without overwriting handler-specific
+ * policies (such as SVG preview sandbox CSP).
+ */
+export function applyBaselineSecurityHeaders(
+  res: Response,
+  options: { isHtml?: boolean } = {},
+): Response {
+  const h = res.headers;
+  if (!h.has("X-Content-Type-Options")) {
+    h.set("X-Content-Type-Options", "nosniff");
+  }
+  if (!h.has("Referrer-Policy")) {
+    h.set("Referrer-Policy", "no-referrer");
+  }
+  if (!h.has("X-Frame-Options")) {
+    h.set("X-Frame-Options", "DENY");
+  }
+
+  const hasCsp =
+    h.has("Content-Security-Policy") || h.has("Content-Security-Policy-Report-Only");
+  if (!hasCsp) {
+    if (options.isHtml) {
+      const headerName = isCspReportOnly()
+        ? "Content-Security-Policy-Report-Only"
+        : "Content-Security-Policy";
+      h.set(headerName, HTML_CSP_POLICY);
+    } else {
+      h.set("Content-Security-Policy", API_CSP_POLICY);
+    }
+  }
+
+  return res;
+}
+
+/**
+ * Creates a standardized HTML document response with strict CSP and baseline headers.
+ */
+export function htmlResponse(
+  body: BodyInit | null,
+  status = 200,
+): Response {
+  const res = new Response(body, {
+    status,
+    headers: {
+      "Content-Type": "text/html; charset=utf-8",
+      "Cache-Control": "no-cache",
+    },
+  });
+  return applyBaselineSecurityHeaders(res, { isHtml: true });
+}
+
+/**
+ * Creates a standardized static asset response with explicit MIME type and baseline headers.
+ */
+export function assetResponse(
+  body: BodyInit | null,
+  contentType: string,
+  cacheControl = "public, max-age=3600",
+): Response {
+  const res = new Response(body, {
+    status: 200,
+    headers: {
+      "Content-Type": contentType,
+      "Cache-Control": cacheControl,
+    },
+  });
+  return applyBaselineSecurityHeaders(res);
+}
+
+/**
  * Creates a standardized JSON response.
  * CORS is disabled by default (`enableCors = false`) and wildcard origins (`*`) are never emitted.
  */
@@ -136,6 +234,9 @@ export function jsonResponse<T>(
   const headers: Record<string, string> = {
     "Content-Type": "application/json; charset=utf-8",
     "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "X-Frame-Options": "DENY",
+    "Content-Security-Policy": API_CSP_POLICY,
   };
 
   if (enableCors && allowOrigin && allowOrigin !== "*") {
@@ -178,6 +279,8 @@ export function corsResponse(
     "Access-Control-Allow-Headers": "Content-Type, X-Session-ID, X-Correlation-ID",
     "Vary": "Origin",
     "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "X-Frame-Options": "DENY",
   };
 
   return new Response(null, {
@@ -189,11 +292,18 @@ export function corsResponse(
 export function fileResponse(
   body: any,
   fileType = "",
+  options: { allowSameOriginFrame?: boolean } = {},
 ): Response {
+  const allowFrame = Boolean(options.allowSameOriginFrame);
   const headers: Record<string, string> = {
     "Content-Type": fileType || body?.type || "application/octet-stream",
     "Cache-Control": "public, max-age=3600",
     "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "X-Frame-Options": allowFrame ? "SAMEORIGIN" : "DENY",
+    "Content-Security-Policy": allowFrame
+      ? "frame-ancestors 'self'"
+      : API_CSP_POLICY,
   };
 
   return new Response(body, {

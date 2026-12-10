@@ -11,7 +11,15 @@ import {
 } from "./models/token";
 import { ArchiveManager, syncArchiveRegistry } from "./utils/archiveManager";
 import type { Win11TokenPipeline } from "./utils/indexer";
-import { errorResponse, jsonResponse, verifySameOriginMutation, corsResponse } from "./utils/response";
+import {
+  applyBaselineSecurityHeaders,
+  assetResponse,
+  corsResponse,
+  errorResponse,
+  htmlResponse,
+  jsonResponse,
+  verifySameOriginMutation,
+} from "./utils/response";
 import {
   fetchAndIndexGooglePhotos,
   getGooglePhotosAuthUrl,
@@ -21,13 +29,31 @@ import { visualTraitRegistry } from "./utils/visualTraitRegistry";
 import { VqInvertedIndexEngine } from "./utils/vqInvertedIndex";
 import { CompressedTokenSearchEngine } from "./utils/zipEngine";
 
-// Static Page File References (Bun Native Zero-Copy Streaming)
-const helpPageFile = Bun.file("./pages/help.html");
-const helpCardsPageFile = Bun.file("./pages/help-cards.html");
-const tokenStructurePageFile = Bun.file("./pages/token-structure.html");
-const howItWorksPageFile = Bun.file("./pages/how-it-works.html");
-const physicalStackPageFile = Bun.file("./pages/physical-stack.html");
-const sharedCssFile = Bun.file("./pages/shared.css");
+// Explicit Static Page & Asset File References (Bun Native Zero-Copy Streaming)
+const STATIC_HTML_FILES: Record<string, ReturnType<typeof Bun.file>> = {
+  "/help": Bun.file("./pages/help.html"),
+  "/help-cards": Bun.file("./pages/help-cards.html"),
+  "/guide": Bun.file("./pages/help-cards.html"),
+  "/structure": Bun.file("./pages/token-structure.html"),
+  "/token-structure": Bun.file("./pages/token-structure.html"),
+  "/fields": Bun.file("./pages/token-structure.html"),
+  "/how-it-works": Bun.file("./pages/how-it-works.html"),
+  "/works": Bun.file("./pages/how-it-works.html"),
+  "/about": Bun.file("./pages/how-it-works.html"),
+  "/physical-stack": Bun.file("./pages/physical-stack.html"),
+  "/stack": Bun.file("./pages/physical-stack.html"),
+  "/layers": Bun.file("./pages/physical-stack.html"),
+};
+
+const STATIC_ASSETS: Record<string, { file: ReturnType<typeof Bun.file>; contentType: string }> = {
+  "/app.js": { file: Bun.file("./public/app.js"), contentType: "application/javascript; charset=utf-8" },
+  "/app.css": { file: Bun.file("./public/app.css"), contentType: "text/css; charset=utf-8" },
+  "/shared.css": { file: Bun.file("./pages/shared.css"), contentType: "text/css; charset=utf-8" },
+  "/pages/shared.css": { file: Bun.file("./pages/shared.css"), contentType: "text/css; charset=utf-8" },
+  "/pages/docs.js": { file: Bun.file("./pages/docs.js"), contentType: "application/javascript; charset=utf-8" },
+  "/pages/physical-stack.js": { file: Bun.file("./pages/physical-stack.js"), contentType: "application/javascript; charset=utf-8" },
+  "/pages/token-structure.js": { file: Bun.file("./pages/token-structure.js"), contentType: "application/javascript; charset=utf-8" },
+};
 
 // Configuration
 const isTest = Bun.env.NODE_ENV === "test";
@@ -341,31 +367,23 @@ export async function fetchHandler(req: Request): Promise<Response> {
   const url = new URL(req.url);
 
   try {
+    if (req.method === "GET" || req.method === "HEAD") {
+      if (url.pathname === "/" || url.pathname === "/index.html") {
+        return htmlResponse(await getIndexHtml());
+      }
+      const htmlFile = STATIC_HTML_FILES[url.pathname];
+      if (htmlFile) {
+        return htmlResponse(htmlFile);
+      }
+      const asset = STATIC_ASSETS[url.pathname];
+      if (asset) {
+        return assetResponse(asset.file, asset.contentType);
+      }
+    }
+
     await ensureInitialized();
-    if (url.pathname === "/" || url.pathname === "/index.html") {
-      return new Response(await getIndexHtml(), {
-        headers: { "Content-Type": "text/html; charset=utf-8" },
-      });
-    }
-    if (url.pathname === "/help") {
-      return new Response(helpPageFile, { headers: { "Content-Type": "text/html; charset=utf-8" } });
-    }
-    if (url.pathname === "/help-cards" || url.pathname === "/guide") {
-      return new Response(helpCardsPageFile, { headers: { "Content-Type": "text/html; charset=utf-8" } });
-    }
-    if (url.pathname === "/structure" || url.pathname === "/token-structure" || url.pathname === "/fields") {
-      return new Response(tokenStructurePageFile, { headers: { "Content-Type": "text/html; charset=utf-8" } });
-    }
-    if (url.pathname === "/how-it-works" || url.pathname === "/works" || url.pathname === "/about") {
-      return new Response(howItWorksPageFile, { headers: { "Content-Type": "text/html; charset=utf-8" } });
-    }
-    if (url.pathname === "/physical-stack" || url.pathname === "/stack" || url.pathname === "/layers") {
-      return new Response(physicalStackPageFile, { headers: { "Content-Type": "text/html; charset=utf-8" } });
-    }
-    if (url.pathname === "/pages/shared.css" || url.pathname === "/shared.css") {
-      return new Response(sharedCssFile, { headers: { "Content-Type": "text/css; charset=utf-8" } });
-    }
-    return await handleApiRoute(url.pathname, req as BunRequest, url);
+    const apiRes = await handleApiRoute(url.pathname, req as BunRequest, url);
+    return applyBaselineSecurityHeaders(apiRes);
   } catch (err) {
     if (err instanceof URIError) {
       return errorResponse("Invalid URI encoding", 400);
@@ -378,58 +396,6 @@ export async function fetchHandler(req: Request): Promise<Response> {
 const server = serve({
   hostname: host,
   ...(port !== undefined ? { port } : {}),
-  routes: {
-    "/": async () =>
-      new Response(await getIndexHtml(), {
-        headers: { "Content-Type": "text/html; charset=utf-8" },
-      }),
-    "/index.html": async () =>
-      new Response(await getIndexHtml(), {
-        headers: { "Content-Type": "text/html; charset=utf-8" },
-      }),
-
-    "/help": {
-      GET: () => new Response(helpPageFile, { headers: { "Content-Type": "text/html; charset=utf-8" } })
-    },
-    "/help-cards": {
-      GET: () => new Response(helpCardsPageFile, { headers: { "Content-Type": "text/html; charset=utf-8" } })
-    },
-    "/guide": {
-      GET: () => new Response(helpCardsPageFile, { headers: { "Content-Type": "text/html; charset=utf-8" } })
-    },
-    "/structure": {
-      GET: () => new Response(tokenStructurePageFile, { headers: { "Content-Type": "text/html; charset=utf-8" } })
-    },
-    "/token-structure": {
-      GET: () => new Response(tokenStructurePageFile, { headers: { "Content-Type": "text/html; charset=utf-8" } })
-    },
-    "/fields": {
-      GET: () => new Response(tokenStructurePageFile, { headers: { "Content-Type": "text/html; charset=utf-8" } })
-    },
-    "/how-it-works": {
-      GET: () => new Response(howItWorksPageFile, { headers: { "Content-Type": "text/html; charset=utf-8" } })
-    },
-    "/works": {
-      GET: () => new Response(howItWorksPageFile, { headers: { "Content-Type": "text/html; charset=utf-8" } })
-    },
-    "/physical-stack": {
-      GET: () => new Response(physicalStackPageFile, { headers: { "Content-Type": "text/html; charset=utf-8" } })
-    },
-    "/stack": {
-      GET: () => new Response(physicalStackPageFile, { headers: { "Content-Type": "text/html; charset=utf-8" } })
-    },
-    "/layers": {
-      GET: () => new Response(physicalStackPageFile, { headers: { "Content-Type": "text/html; charset=utf-8" } })
-    },
-    "/shared.css": {
-      GET: () => new Response(sharedCssFile, { headers: { "Content-Type": "text/css; charset=utf-8" } })
-    },
-    "/pages/shared.css": {
-      GET: () => new Response(sharedCssFile, { headers: { "Content-Type": "text/css; charset=utf-8" } })
-    },
-
-
-  },
   // MAIN ROUTE HANDLER - SEE PIPELINE COMMENT BELOW
   fetch: requestLogging,
 });

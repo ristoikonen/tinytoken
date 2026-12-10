@@ -1104,3 +1104,88 @@ kbd {
     font-size: 12.5px !important;
   }
 }
+
+
+/* ==========================================================================
+   Docs Utility Classes (Replaces Tailwind Play CDN on /help & /guide)
+   ========================================================================== */
+.flex { display: flex; }
+.flex-shrink-0 { flex-shrink: 0; }
+.items-center { align-items: center; }
+.justify-between { justify-content: space-between; }
+.gap-3 { gap: 0.75rem; }
+
+.p-4 { padding: 1rem; }
+.px-1 { padding-left: 0.25rem; padding-right: 0.25rem; }
+.px-1\.5 { padding-left: 0.375rem; padding-right: 0.375rem; }
+.py-0\.5 { padding-top: 0.125rem; padding-bottom: 0.125rem; }
+.pt-4 { padding-top: 1rem; }
+.pt-6 { padding-top: 1.5rem; }
+
+.my-5 { margin-top: 1.25rem; margin-bottom: 1.25rem; }
+.mt-0\.5 { margin-top: 0.125rem; }
+.mt-6 { margin-top: 1.5rem; }
+.mt-8 { margin-top: 2rem; }
+.mt-20 { margin-top: 5rem; }
+.mb-3 { margin-bottom: 0.75rem; }
+.mb-4 { margin-bottom: 1rem; }
+.mb-6 { margin-bottom: 1.5rem; }
+.ml-auto { margin-left: auto; }
+
+.border { border-width: 1px; border-style: solid; }
+.border-t { border-top-width: 1px; border-top-style: solid; }
+.border-l-4 { border-left-width: 4px; border-left-style: solid; }
+.border-gray-200 { border-color: #e5e7eb; }
+.border-gray-300 { border-color: #d1d5db; }
+.border-amber-500 { border-color: #f59e0b; }
+.border-emerald-500 { border-color: #10b981; }
+
+.rounded { border-radius: 0.25rem; }
+.rounded-r-lg { border-top-right-radius: 0.5rem; border-bottom-right-radius: 0.5rem; }
+
+.font-mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+.font-medium { font-weight: 500; }
+.font-semibold { font-weight: 600; }
+.font-bold { font-weight: 700; }
+
+.text-xs { font-size: 0.75rem; line-height: 1rem; }
+.text-sm { font-size: 0.875rem; line-height: 1.25rem; }
+.text-\[15px\] { font-size: 15px; }
+.text-base { font-size: 1rem; line-height: 1.5rem; }
+.leading-6 { line-height: 1.5rem; }
+.leading-relaxed { line-height: 1.625; }
+
+.text-gray-400 { color: #9ca3af; }
+.text-gray-500 { color: #6b7280; }
+.text-gray-600 { color: #4b5563; }
+.text-gray-700 { color: #374151; }
+.text-gray-800 { color: #1f2937; }
+.text-gray-900 { color: #111827; }
+.text-slate-700 { color: #334155; }
+.text-slate-900 { color: #0f172a; }
+.text-indigo-600 { color: #4f46e5; }
+.text-emerald-500 { color: #10b981; }
+.text-emerald-600 { color: #059669; }
+.text-emerald-800 { color: #065f46; }
+.text-emerald-900 { color: #064e3b; }
+.text-sky-600 { color: #0284c7; }
+.text-amber-500 { color: #f59e0b; }
+.text-amber-600 { color: #d97706; }
+.text-amber-900 { color: #78350f; }
+.text-rose-600 { color: #e11d48; }
+.text-purple-600 { color: #9333ea; }
+.text-blue-900 { color: #1e3a8a; }
+
+.bg-gray-100 { background-color: #f3f4f6; }
+.bg-indigo-50 { background-color: #eef2ff; }
+.bg-emerald-50 { background-color: #ecfdf5; }
+.bg-emerald-500\/10 { background-color: rgba(16, 185, 129, 0.1); }
+.bg-emerald-100\/60 { background-color: rgba(209, 250, 229, 0.6); }
+.bg-sky-50 { background-color: #f0f9ff; }
+.bg-amber-50 { background-color: #fffbeb; }
+.bg-amber-500\/10 { background-color: rgba(245, 158, 11, 0.1); }
+.bg-rose-50 { background-color: #fff1f2; }
+.bg-purple-50 { background-color: #faf5ff; }
+.bg-blue-100\/60 { background-color: rgba(219, 234, 254, 0.6); }
+
+.group:hover .group-hover\:underline { text-decoration: underline; }

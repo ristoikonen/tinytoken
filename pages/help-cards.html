@@ -6,9 +6,6 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="theme-color" content="#ffffff">
   <title>TinyToken CLI Documentation</title>
-
-  <!-- Fast Tailwind CSS Play CDN Script -->
-  <script src="https://tailwindcss.com"></script>
   <link rel="stylesheet" href="shared.css">
   <link rel="stylesheet" href="/pages/shared.css">
 </head>
@@ -441,7 +438,7 @@
             <span class="syntax-opt">[arguments...]</span>
             <span class="syntax-opt">[options]</span>
           </div>
-          <button class="copy-btn" onclick="copySnippet('tinytoken [command] [arguments...] [options]')">▢ Copy</button>
+          <button class="copy-btn" data-copy-snippet="tinytoken [command] [arguments...] [options]">▢ Copy</button>
         </div>
       </article>
 
@@ -476,7 +473,7 @@
             <span class="syntax-arg">&lt;file&gt;</span>
             <span class="syntax-opt">[options]</span>
           </div>
-          <button class="copy-btn" onclick="copySnippet('tinytoken <file> [options]')">▢ Copy</button>
+          <button class="copy-btn" data-copy-snippet="tinytoken &lt;file&gt; [options]">▢ Copy</button>
         </div>
 
         <!-- Arguments & Options Table -->
@@ -560,7 +557,7 @@
         <div class="example-block">
           <div class="example-bar">
             <span>Inspect token metadata and fields</span>
-            <button class="copy-btn" onclick="copyExample(this)">▢ Copy</button>
+            <button class="copy-btn" data-copy-example>▢ Copy</button>
           </div>
           <pre><span class="code-comment"># Display detailed breakdown of all 3 token sections</span>
 <span class="code-cmd">tinytoken</span> tok_00004_Henri.jpg.token <span class="code-flag">--info</span></pre>
@@ -569,7 +566,7 @@
         <div class="example-block">
           <div class="example-bar">
             <span>Verify cryptographic signature & Merkle root</span>
-            <button class="copy-btn" onclick="copyExample(this)">▢ Copy</button>
+            <button class="copy-btn" data-copy-example>▢ Copy</button>
           </div>
           <pre><span class="code-comment"># Run tamper-detection audit</span>
 <span class="code-cmd">tinytoken</span> tok_00004_Henri.jpg.token <span class="code-flag">-v</span></pre>
@@ -578,7 +575,7 @@
         <div class="example-block">
           <div class="example-bar">
             <span>Create a token from an image</span>
-            <button class="copy-btn" onclick="copyExample(this)">▢ Copy</button>
+            <button class="copy-btn" data-copy-example>▢ Copy</button>
           </div>
           <pre><span class="code-comment"># Pack single asset into a 25 KB token</span>
 <span class="code-cmd">bun tokenize</span> ./images/Henri.jpg <span class="code-flag">-o</span> ./output/henri.token <span class="code-flag">--info</span></pre>
@@ -621,7 +618,7 @@
             <span class="syntax-arg">[source_dir]</span>
             <span class="syntax-opt">[options]</span>
           </div>
-          <button class="copy-btn" onclick="copySnippet('tinytoken generate [source_dir] [options]')">▢ Copy</button>
+          <button class="copy-btn" data-copy-snippet="tinytoken generate [source_dir] [options]">▢ Copy</button>
         </div>
 
         <h3 class="text-base font-bold text-gray-900 mt-6 mb-3">Arguments & Options</h3>
@@ -686,7 +683,7 @@
         <div class="example-block">
           <div class="example-bar">
             <span>Batch generate archive</span>
-            <button class="copy-btn" onclick="copyExample(this)">▢ Copy</button>
+            <button class="copy-btn" data-copy-example>▢ Copy</button>
           </div>
           <pre><span class="code-comment"># Build standard tokens.zip from ./images and ./documents</span>
 <span class="code-cmd">tinytoken generate</span> ./images <span class="code-flag">-d</span> ./documents <span class="code-flag">-o</span> ./data/tokens.zip</pre>
@@ -721,7 +718,7 @@
             <span class="syntax-arg">&lt;query&gt;</span>
             <span class="syntax-opt">[options]</span>
           </div>
-          <button class="copy-btn" onclick="copySnippet('tinytoken search <query> [options]')">▢ Copy</button>
+          <button class="copy-btn" data-copy-snippet="tinytoken search &lt;query&gt; [options]">▢ Copy</button>
         </div>
 
         <h3 class="text-base font-bold text-gray-900 mt-6 mb-3">Arguments & Options</h3>
@@ -787,7 +784,7 @@
         <div class="example-block">
           <div class="example-bar">
             <span>Search tokens by text</span>
-            <button class="copy-btn" onclick="copyExample(this)">▢ Copy</button>
+            <button class="copy-btn" data-copy-example>▢ Copy</button>
           </div>
           <pre><span class="code-comment"># Hybrid search for charred bark with top 5 hits</span>
 <span class="code-cmd">tinytoken search</span> "charred tree bark" <span class="code-flag">-m</span> hybrid <span class="code-flag">-k</span> 5</pre>
@@ -824,7 +821,7 @@
             <span class="syntax-arg">&lt;file|archive&gt;</span>
             <span class="syntax-opt">[options]</span>
           </div>
-          <button class="copy-btn" onclick="copySnippet('tinytoken struct <file|archive> [options]')">▢ Copy</button>
+          <button class="copy-btn" data-copy-snippet="tinytoken struct &lt;file|archive&gt; [options]">▢ Copy</button>
         </div>
 
         <h3 class="text-base font-bold text-gray-900 mt-6 mb-3">Arguments & Options</h3>
@@ -891,7 +888,7 @@
         <div class="example-block">
           <div class="example-bar">
             <span>Extract fields in table format</span>
-            <button class="copy-btn" onclick="copyExample(this)">▢ Copy</button>
+            <button class="copy-btn" data-copy-example>▢ Copy</button>
           </div>
           <pre><span class="code-comment"># Extract UUID and Merkle roots across archive</span>
 <span class="code-cmd">tinytoken struct</span> ./data/tokens.zip <span class="code-flag">--field</span> uuid,merkle <span class="code-flag">--format</span> table</pre>
@@ -925,7 +922,7 @@
             <span class="syntax-arg">&lt;archive&gt;</span>
             <span class="syntax-opt">[options]</span>
           </div>
-          <button class="copy-btn" onclick="copySnippet('tinytoken stream <archive> [options]')">▢ Copy</button>
+          <button class="copy-btn" data-copy-snippet="tinytoken stream &lt;archive&gt; [options]">▢ Copy</button>
         </div>
 
         <h3 class="text-base font-bold text-gray-900 mt-6 mb-3">Arguments & Options</h3>
@@ -984,7 +981,7 @@
         <div class="example-block">
           <div class="example-bar">
             <span>Stream tokens to pipe</span>
-            <button class="copy-btn" onclick="copyExample(this)">▢ Copy</button>
+            <button class="copy-btn" data-copy-example>▢ Copy</button>
           </div>
           <pre><span class="code-comment"># Stream previews at 30 fps to external viewer</span>
 <span class="code-cmd">tinytoken stream</span> ./data/tokens.zip <span class="code-flag">--preview-only</span> <span class="code-flag">--fps</span> 30 | ffplay -</pre>
@@ -1024,7 +1021,7 @@
             <span class="syntax-arg">&lt;freeze|list|status|verify&gt;</span>
             <span class="syntax-opt">[options]</span>
           </div>
-          <button class="copy-btn" onclick="copySnippet('tinytoken archive <freeze|list|status|verify> [options]')">▢ Copy</button>
+          <button class="copy-btn" data-copy-snippet="tinytoken archive &lt;freeze|list|status|verify&gt; [options]">▢ Copy</button>
         </div>
 
         <!-- Parameters Table -->
@@ -1087,7 +1084,7 @@
         <div class="example-block">
           <div class="example-bar">
             <span>Freeze active tokens with label</span>
-            <button class="copy-btn" onclick="copyExample(this)">▢ Copy</button>
+            <button class="copy-btn" data-copy-example>▢ Copy</button>
           </div>
           <pre><span class="code-comment"># Freeze current active tokens into archive repository</span>
 <span class="code-cmd">tinytoken archive freeze</span> <span class="code-flag">--label</span> "images from summer 2025 holiday"</pre>
@@ -1097,7 +1094,7 @@
         <div class="example-block">
           <div class="example-bar">
             <span>List approved archive collections</span>
-            <button class="copy-btn" onclick="copyExample(this)">▢ Copy</button>
+            <button class="copy-btn" data-copy-example>▢ Copy</button>
           </div>
           <pre><span class="code-comment"># List collections in table format</span>
 <span class="code-cmd">tinytoken archive list</span></pre>
@@ -1107,7 +1104,7 @@
         <div class="example-block">
           <div class="example-bar">
             <span>Verify container integrity</span>
-            <button class="copy-btn" onclick="copyExample(this)">▢ Copy</button>
+            <button class="copy-btn" data-copy-example>▢ Copy</button>
           </div>
           <pre><span class="code-comment"># Run zero-copy structural verification on ZIP</span>
 <span class="code-cmd">tinytoken archive verify</span> ./data/tokens.zip</pre>
@@ -1160,91 +1157,7 @@
     </aside>
   </div>
 
-  <script>
-    // Copy snippet button handler
-    async function copySnippet(text) {
-      try {
-        await navigator.clipboard.writeText(text);
-      } catch {
-        const ta = document.createElement("textarea");
-        ta.value = text;
-        document.body.appendChild(ta);
-        ta.select();
-        document.execCommand("copy");
-        ta.remove();
-      }
-    }
-
-    // Copy example button handler
-    async function copyExample(button) {
-      const pre = button.closest(".example-block").querySelector("pre");
-      const command = pre.innerText
-        .split("\n")
-        .filter(line => !line.trim().startsWith("#"))
-        .join("\n")
-        .trim();
-
-      try {
-        await navigator.clipboard.writeText(command);
-        button.textContent = "✓ Copied";
-        button.classList.add("copied");
-        setTimeout(() => {
-          button.textContent = "▢ Copy";
-          button.classList.remove("copied");
-        }, 1600);
-      } catch {
-        const textarea = document.createElement("textarea");
-        textarea.value = command;
-        document.body.appendChild(textarea);
-        textarea.select();
-        document.execCommand("copy");
-        textarea.remove();
-
-        button.textContent = "✓ Copied";
-        setTimeout(() => button.textContent = "▢ Copy", 1600);
-      }
-    }
-
-    // Synchronized ScrollSpy for both Left Sidebar and Right Table of Contents
-    const trackedSections = document.querySelectorAll("article[id], section[id]");
-    const leftNavLinks = document.querySelectorAll(".sidebar .nav-link");
-    const rightTocLinks = document.querySelectorAll(".right-toc .toc-link");
-
-    function updateActiveTOC() {
-      let current = "";
-      const scrollPos = window.scrollY + 140;
-
-      trackedSections.forEach(section => {
-        if (section.offsetTop <= scrollPos) {
-          current = section.getAttribute("id");
-        }
-      });
-
-      if (!current && trackedSections.length > 0) {
-        current = trackedSections[0].getAttribute("id");
-      }
-
-      // Update Left Sidebar
-      leftNavLinks.forEach(link => {
-        link.classList.remove("active");
-        if (link.getAttribute("href") === `#${current}`) {
-          link.classList.add("active");
-        }
-      });
-
-      // Update Right Table of Contents
-      rightTocLinks.forEach(link => {
-        link.classList.remove("active");
-        if (link.getAttribute("href") === `#${current}`) {
-          link.classList.add("active");
-        }
-      });
-    }
-
-    window.addEventListener("scroll", updateActiveTOC, { passive: true });
-    window.addEventListener("DOMContentLoaded", updateActiveTOC);
-    updateActiveTOC();
-  </script>
+  <script src="/pages/docs.js" defer></script>
 
 </body>
 

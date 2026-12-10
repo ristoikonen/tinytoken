@@ -480,7 +480,7 @@ export class TokenApiHandlers {
       return errorResponse(`Document '${safeName}' not found`, 404);
     }
 
-    return fileResponse(file, file.type || "application/pdf");
+    return fileResponse(file, file.type || "application/pdf", { allowSameOriginFrame: true });
   }
 
   /**

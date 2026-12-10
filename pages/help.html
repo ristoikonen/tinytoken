@@ -6,9 +6,6 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="theme-color" content="#ffffff">
   <title>TinyToken CLI Documentation</title>
-
-  <!-- Fast Tailwind CSS Play CDN Script -->
-  <script src="https://tailwindcss.com"></script>
   <link rel="stylesheet" href="shared.css">
   <link rel="stylesheet" href="/pages/shared.css">
 </head>
@@ -202,7 +199,7 @@
       <div class="example">
         <div class="example-header">
           <span class="example-title">Inspect token information</span>
-          <button class="copy-btn" onclick="copyExample(this)">▢ Copy</button>
+          <button class="copy-btn" data-copy-example>▢ Copy</button>
         </div>
         <pre><span class="comment"># Inspect an existing token</span>
 tinytoken tok_00004_Henri.jpg.token --info</pre>
@@ -211,7 +208,7 @@ tinytoken tok_00004_Henri.jpg.token --info</pre>
       <div class="example">
         <div class="example-header">
           <span class="example-title">Detect preview filetype</span>
-          <button class="copy-btn" onclick="copyExample(this)">▢ Copy</button>
+          <button class="copy-btn" data-copy-example>▢ Copy</button>
         </div>
         <pre>tinytoken tok_00004_Henri.jpg.token --filetype</pre>
       </div>
@@ -219,7 +216,7 @@ tinytoken tok_00004_Henri.jpg.token --info</pre>
       <div class="example">
         <div class="example-header">
           <span class="example-title">Extract preview</span>
-          <button class="copy-btn" onclick="copyExample(this)">▢ Copy</button>
+          <button class="copy-btn" data-copy-example>▢ Copy</button>
         </div>
         <pre>tinytoken tok_00004_Henri.jpg.token --preview &gt; preview.webp</pre>
       </div>
@@ -227,7 +224,7 @@ tinytoken tok_00004_Henri.jpg.token --info</pre>
       <div class="example">
         <div class="example-header">
           <span class="example-title">Verify token integrity</span>
-          <button class="copy-btn" onclick="copyExample(this)">▢ Copy</button>
+          <button class="copy-btn" data-copy-example>▢ Copy</button>
         </div>
         <pre>tinytoken tok_00004_Henri.jpg.token -v</pre>
       </div>
@@ -242,7 +239,7 @@ tinytoken tok_00004_Henri.jpg.token --info</pre>
       <div class="example">
         <div class="example-header">
           <span class="example-title">Tokenize an image</span>
-          <button class="copy-btn" onclick="copyExample(this)">▢ Copy</button>
+          <button class="copy-btn" data-copy-example>▢ Copy</button>
         </div>
         <pre><span class="comment"># Create a token from an image</span>
 bun tinytoken ./images/Henri.jpg</pre>
@@ -251,7 +248,7 @@ bun tinytoken ./images/Henri.jpg</pre>
       <div class="example">
         <div class="example-header">
           <span class="example-title">Tokenize a document</span>
-          <button class="copy-btn" onclick="copyExample(this)">▢ Copy</button>
+          <button class="copy-btn" data-copy-example>▢ Copy</button>
         </div>
         <pre><span class="comment"># Create a token with a custom output path</span>
 bun tinytoken ./documents/report.pdf -o ./output/report.token --info</pre>
@@ -295,7 +292,7 @@ bun tinytoken ./documents/report.pdf -o ./output/report.token --info</pre>
       <div class="example">
         <div class="example-header">
           <span class="example-title">Freeze active tokens</span>
-          <button class="copy-btn" onclick="copyExample(this)">▢ Copy</button>
+          <button class="copy-btn" data-copy-example>▢ Copy</button>
         </div>
         <pre><span class="comment"># Freeze active tokens into APP_ARCHIVE_DIR with label</span>
 tinytoken archive freeze --label "images from summer 2025 holiday"</pre>
@@ -304,7 +301,7 @@ tinytoken archive freeze --label "images from summer 2025 holiday"</pre>
       <div class="example">
         <div class="example-header">
           <span class="example-title">List archive collections</span>
-          <button class="copy-btn" onclick="copyExample(this)">▢ Copy</button>
+          <button class="copy-btn" data-copy-example>▢ Copy</button>
         </div>
         <pre><span class="comment"># List approved collections from registry</span>
 tinytoken archive list</pre>
@@ -313,7 +310,7 @@ tinytoken archive list</pre>
       <div class="example">
         <div class="example-header">
           <span class="example-title">Verify archive container</span>
-          <button class="copy-btn" onclick="copyExample(this)">▢ Copy</button>
+          <button class="copy-btn" data-copy-example>▢ Copy</button>
         </div>
         <pre><span class="comment"># Validate ZIP structure and token magic</span>
 tinytoken archive verify ./data/tokens.zip</pre>
@@ -387,39 +384,7 @@ tinytoken archive verify ./data/tokens.zip</pre>
 
   </main>
 
-  <script>
-    async function copyExample(button) {
-      const pre = button.closest(".example").querySelector("pre");
-
-      // Copy the actual command, excluding explanatory comments.
-      const command = pre.innerText
-        .split("\n")
-        .filter(line => !line.trim().startsWith("#"))
-        .join("\n")
-        .trim();
-
-      try {
-        await navigator.clipboard.writeText(command);
-        button.textContent = "✓ Copied";
-        button.classList.add("copied");
-
-        setTimeout(() => {
-          button.textContent = "▢ Copy";
-          button.classList.remove("copied");
-        }, 1600);
-      } catch {
-        const textarea = document.createElement("textarea");
-        textarea.value = command;
-        document.body.appendChild(textarea);
-        textarea.select();
-        document.execCommand("copy");
-        textarea.remove();
-
-        button.textContent = "✓ Copied";
-        setTimeout(() => button.textContent = "▢ Copy", 1600);
-      }
-    }
-  </script>
+  <script src="/pages/docs.js" defer></script>
 
 </body>
 
