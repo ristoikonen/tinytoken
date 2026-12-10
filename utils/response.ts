@@ -237,11 +237,13 @@ export function applyBaselineSecurityHeaders(
   return res;
 }
 
+export type ResponseBody = ConstructorParameters<typeof Response>[0];
+
 /**
  * Creates a standardized HTML document response with strict CSP and baseline headers.
  */
 export function htmlResponse(
-  body: BodyInit | null,
+  body: ResponseBody,
   status = 200,
 ): Response {
   const res = new Response(body, {
@@ -258,7 +260,7 @@ export function htmlResponse(
  * Creates a standardized static asset response with explicit MIME type and baseline headers.
  */
 export function assetResponse(
-  body: BodyInit | null,
+  body: ResponseBody,
   contentType: string,
   cacheControl = "public, max-age=3600",
 ): Response {
