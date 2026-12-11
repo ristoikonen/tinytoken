@@ -152,4 +152,25 @@ describe("Quality Control: HTTP Security Headers & Strict CSP", () => {
       expect(bytes.length).toBeGreaterThan(0);
     }
   });
+
+  test("Dashboard app.js has zero innerHTML/CSS-interpolation sinks and CSP blocks CSS background-image exfiltration", async () => {
+    const appJs = await Bun.file("./public/app.js").text();
+
+    // Zero dangerous HTML/CSS sinks in dashboard script
+    expect(appJs).not.toMatch(/\.innerHTML\s*=/);
+    expect(appJs).not.toMatch(/\.outerHTML\s*=/);
+    expect(appJs).not.toMatch(/insertAdjacentHTML\s*\(/);
+    expect(appJs).not.toMatch(/document\.write\s*\(/);
+    expect(appJs).not.toMatch(/\.cssText\s*=/);
+    expect(appJs).not.toMatch(/setAttribute\(\s*["']style["']/i);
+    expect(appJs).not.toMatch(/style\s*=\s*["'][^"']*\$\{/i);
+
+    // CSP img-src must disallow arbitrary external origins so CSS url(https://evil/...) exfiltration fails
+    const imgSrcMatch = HTML_CSP_POLICY.match(/img-src\s+([^;]+)/i);
+    expect(imgSrcMatch).not.toBeNull();
+    const imgSrcVal = imgSrcMatch![1]!;
+    expect(imgSrcVal).toBe("'self' data: blob:");
+    expect(imgSrcVal).not.toContain("https:");
+    expect(imgSrcVal).not.toContain("*");
+  });
 });

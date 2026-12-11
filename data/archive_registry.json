@@ -36,6 +36,15 @@
     "sha256": "0abd057d458565f18e2389063bfa18991f7e6af0154882c6545e7c287d389d54"
   },
   {
+    "id": "CanberraFire_2026-12-11_032851_2tok",
+    "filename": "CanberraFire_2026-12-11_032851_2tok.zip",
+    "path": "./data/archives/CanberraFire_2026-12-11_032851_2tok.zip",
+    "size": 7004,
+    "modified": "2026-12-11T03:28:51.914Z",
+    "label": "CanberraFire",
+    "sha256": "d44a5a3bdde1f5cae3f0628f354dd764cce0f9efe4d61b1bb5dd0e77406eee6d"
+  },
+  {
     "id": "tokens_2026-11-16_110434_83tok",
     "filename": "tokens_2026-11-16_110434_83tok.zip",
     "path": "./data/archives/tokens_2026-11-16_110434_83tok.zip",
@@ -51,5 +60,14 @@
     "modified": "2026-11-17T23:28:32.103Z",
     "label": "Basics",
     "sha256": "1a6d25d6c7038ec88fbd3e6156f763976ed077d7cc60efe4a059f8e623d96dde"
+  },
+  {
+    "id": "tokens_2026-12-11_142906_83tok",
+    "filename": "tokens_2026-12-11_142906_83tok.zip",
+    "path": "./data/test_archives_cli/tokens_2026-12-11_142906_83tok.zip",
+    "size": 1148627,
+    "modified": "2026-12-11T03:29:06.302Z",
+    "label": "cli test freeze",
+    "sha256": "aa43e35c1ce39decbed56b7457b49a5843afc55052d6a2606291d17e7ac22bf8"
   }
 ]

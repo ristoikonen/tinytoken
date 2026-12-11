@@ -11,8 +11,18 @@
  */
 
 import type { ArchiveManager } from "../utils/archiveManager";
+import { resolveAllowedOrigin } from "../utils/response";
 import { createFramedToken } from "../utils/streamConsumer";
 import type { CompressedTokenSearchEngine } from "../utils/zipEngine";
+
+function buildStreamCorsHeaders(req?: Request): Record<string, string> {
+  if (Bun.env.STREAM_ALLOW_PUBLIC_CORS === "true") {
+    return { "Access-Control-Allow-Origin": "*" };
+  }
+  const allowed = resolveAllowedOrigin(req);
+  if (!allowed) return {};
+  return { "Access-Control-Allow-Origin": allowed, Vary: "Origin" };
+}
 
 export class StreamingArchiveHandlers {
   constructor(
@@ -32,7 +42,7 @@ export class StreamingArchiveHandlers {
    * GET /api/v1/archives
    * Lists or streams catalog of available token archives.
    */
-  public handleListArchives(): Response {
+  public handleListArchives(req?: Request): Response {
     return new Response(
       [
         "ENDPOINT: GET /api/v1/archives",
@@ -44,7 +54,7 @@ export class StreamingArchiveHandlers {
       {
         headers: {
           "Content-Type": "text/plain; charset=utf-8",
-          "Access-Control-Allow-Origin": "*",
+          ...buildStreamCorsHeaders(req),
         },
       },
     );
@@ -54,7 +64,7 @@ export class StreamingArchiveHandlers {
    * GET /api/v1/archives/{archiveId}/manifest
    * Returns archive structural manifest & cryptographic attestation details.
    */
-  public handleGetArchiveManifest(archiveId: string): Response {
+  public handleGetArchiveManifest(archiveId: string, req?: Request): Response {
     return new Response(
       [
         `ENDPOINT: GET /api/v1/archives/${archiveId}/manifest`,
@@ -66,7 +76,7 @@ export class StreamingArchiveHandlers {
       {
         headers: {
           "Content-Type": "text/plain; charset=utf-8",
-          "Access-Control-Allow-Origin": "*",
+          ...buildStreamCorsHeaders(req),
         },
       },
     );
@@ -106,7 +116,7 @@ export class StreamingArchiveHandlers {
         {
           headers: {
             "Content-Type": "text/plain; charset=utf-8",
-            "Access-Control-Allow-Origin": "*",
+            ...buildStreamCorsHeaders(req),
           },
         },
       );
@@ -216,7 +226,7 @@ export class StreamingArchiveHandlers {
         "X-Total-Tokens": String(limit === 0 ? remainingCount : targetEntries.length),
         "X-Archive-Capacity": String(allEntries.length),
         "X-Start-Index": String(startIndex),
-        "Access-Control-Allow-Origin": "*",
+        ...buildStreamCorsHeaders(req),
       },
     });
   }
@@ -254,7 +264,7 @@ export class StreamingArchiveHandlers {
         {
           headers: {
             "Content-Type": "text/plain; charset=utf-8",
-            "Access-Control-Allow-Origin": "*",
+            ...buildStreamCorsHeaders(req),
           },
         },
       );
@@ -294,7 +304,7 @@ export class StreamingArchiveHandlers {
         "X-Token-Id": tokenId,
         "X-TinyToken-Generation": String(activeGeneration),
         "X-Payload-Size": String(payload.byteLength),
-        "Access-Control-Allow-Origin": "*",
+        ...buildStreamCorsHeaders(req),
       },
     });
   }
@@ -308,7 +318,7 @@ export class StreamingArchiveHandlers {
 
     // GET /api/v1/archives
     if (!sub) {
-      return this.handleListArchives();
+      return this.handleListArchives(req);
     }
 
     const parts = sub.split("/").map(decodeURIComponent);
@@ -316,7 +326,7 @@ export class StreamingArchiveHandlers {
 
     // GET /api/v1/archives/{archiveId}/manifest
     if (parts.length === 2 && parts[1] === "manifest") {
-      return this.handleGetArchiveManifest(archiveId!);
+      return this.handleGetArchiveManifest(archiveId!, req);
     }
 
     // GET /api/v1/archives/{archiveId}/tokens

@@ -8,6 +8,11 @@
  *   verification on state-mutating `POST` routes to block cross-origin CSRF / `no-cors` attacks.
  */
 
+const ADMIN_COOKIE_HTTPS = "__Host-tt_admin";
+const ADMIN_COOKIE_HTTP = "tt_admin";
+const ADMIN_SESSION_TTL_SEC = 8 * 60 * 60; // 8 hours
+const MIN_PROD_ADMIN_TOKEN_LEN = 24;
+
 function getConfiguredAllowedOrigins(): Set<string> {
   const raw = Bun.env.CORS_ALLOWED_ORIGINS ?? "";
   const allowed = new Set<string>();
@@ -21,7 +26,43 @@ function getConfiguredAllowedOrigins(): Set<string> {
 }
 
 /**
- * Resolves a validated, non-wildcard origin if `req`'s `Origin` matches the server's own origin
+ * Returns the canonical public origin (`APP_PUBLIC_ORIGIN` behind Caddy/reverse proxies,
+ * falling back to `new URL(req.url).origin` for direct local requests).
+ */
+export function getExpectedOrigin(req: Request): string | null {
+  const configured = Bun.env.APP_PUBLIC_ORIGIN?.trim();
+  if (configured) {
+    try {
+      return new URL(configured).origin;
+    } catch {
+      return null;
+    }
+  }
+  try {
+    return new URL(req.url).origin;
+  } catch {
+    return null;
+  }
+}
+
+export function isHttpsOrigin(req?: Request): boolean {
+  const configured = Bun.env.APP_PUBLIC_ORIGIN?.trim();
+  if (configured) return configured.toLowerCase().startsWith("https://");
+  if (req) {
+    if (req.url.toLowerCase().startsWith("https://")) return true;
+    if (req.headers.get("x-forwarded-proto")?.trim().toLowerCase() === "https") return true;
+  }
+  return false;
+}
+
+export function isLocalDevHost(): boolean {
+  if (Bun.env.NODE_ENV === "test") return true;
+  const host = (Bun.env.APP_HOST ?? "localhost").trim().toLowerCase();
+  return host === "localhost" || host === "127.0.0.1" || host === "::1";
+}
+
+/**
+ * Resolves a validated, non-wildcard origin if `req`'s `Origin` matches the canonical server origin
  * or an explicit entry in `CORS_ALLOWED_ORIGINS`. Returns `null` for disallowed or missing origins.
  */
 export function resolveAllowedOrigin(req?: Request): string | null {
@@ -31,29 +72,113 @@ export function resolveAllowedOrigin(req?: Request): string | null {
     return null;
   }
 
-  try {
-    const serverOrigin = new URL(req.url).origin;
-    if (origin === serverOrigin) {
-      return origin;
-    }
-  } catch {
-    return null;
+  const expectedOrigin = getExpectedOrigin(req);
+  if (expectedOrigin && origin === expectedOrigin) {
+    return origin;
   }
 
   const configured = getConfiguredAllowedOrigins();
   return configured.has(origin) ? origin : null;
 }
 
-function constantTimeEquals(a: string, b: string): boolean {
-  const enc = new TextEncoder();
-  const bufA = enc.encode(a);
-  const bufB = enc.encode(b);
-  if (bufA.length !== bufB.length) return false;
+/**
+ * Length-safe constant-time string comparison using fixed 32-byte SHA-256 digests
+ * via Bun native `Bun.CryptoHasher` (prevents secret length timing leaks).
+ */
+export function constantTimeEquals(a: string, b: string): boolean {
+  const digestA = new Bun.CryptoHasher("sha256").update(a).digest();
+  const digestB = new Bun.CryptoHasher("sha256").update(b).digest();
   let diff = 0;
-  for (let i = 0; i < bufA.length; i++) {
-    diff |= (bufA[i] ?? 0) ^ (bufB[i] ?? 0);
+  for (let i = 0; i < 32; i++) {
+    diff |= (digestA[i] ?? 0) ^ (digestB[i] ?? 0);
   }
   return diff === 0;
+}
+
+function getConfiguredAdminToken(): string | null {
+  const raw = Bun.env.TINYTOKEN_ADMIN_TOKEN?.trim();
+  return raw ? raw : null;
+}
+
+function isAdminTokenWeakForProduction(token: string): boolean {
+  return !isLocalDevHost() && token.length < MIN_PROD_ADMIN_TOKEN_LEN;
+}
+
+function signAdminSession(expSec: number, secret: string): string {
+  const mac = new Bun.CryptoHasher("sha256", secret)
+    .update(`tt-admin-session-v1:${expSec}`)
+    .digest("hex");
+  return `v1.${expSec}.${mac}`;
+}
+
+function parseCookieValue(cookieHeader: string, name: string): string | null {
+  for (const part of cookieHeader.split(";")) {
+    const eq = part.indexOf("=");
+    if (eq <= 0) continue;
+    if (part.slice(0, eq).trim() === name) {
+      return part.slice(eq + 1).trim();
+    }
+  }
+  return null;
+}
+
+/**
+ * Mints a stateless HMAC-SHA256 `HttpOnly; SameSite=Strict` admin session `Set-Cookie` header.
+ * Uses `__Host-` prefix + `Secure` when served over HTTPS (`APP_PUBLIC_ORIGIN=https://...`).
+ */
+export function createAdminSessionCookie(req?: Request, ttlSec = ADMIN_SESSION_TTL_SEC): string | null {
+  const secret = getConfiguredAdminToken();
+  if (!secret || isAdminTokenWeakForProduction(secret)) return null;
+  const expSec = Math.floor(Date.now() / 1000) + ttlSec;
+  const tokenVal = signAdminSession(expSec, secret);
+  const https = isHttpsOrigin(req);
+  const name = https ? ADMIN_COOKIE_HTTPS : ADMIN_COOKIE_HTTP;
+  const secureAttr = https ? "; Secure" : "";
+  return `${name}=${tokenVal}; HttpOnly${secureAttr}; SameSite=Strict; Path=/; Max-Age=${ttlSec}`;
+}
+
+export function clearAdminSessionCookie(req?: Request): string {
+  const https = isHttpsOrigin(req);
+  const name = https ? ADMIN_COOKIE_HTTPS : ADMIN_COOKIE_HTTP;
+  const secureAttr = https ? "; Secure" : "";
+  return `${name}=; HttpOnly${secureAttr}; SameSite=Strict; Path=/; Max-Age=0`;
+}
+
+export function hasValidAdminSessionCookie(req?: Request): boolean {
+  const secret = getConfiguredAdminToken();
+  if (!secret || !req || isAdminTokenWeakForProduction(secret)) return false;
+  const cookieHeader = req.headers.get("cookie");
+  if (!cookieHeader) return false;
+
+  const https = isHttpsOrigin(req);
+  const rawVal = https
+    ? parseCookieValue(cookieHeader, ADMIN_COOKIE_HTTPS)
+    : (parseCookieValue(cookieHeader, ADMIN_COOKIE_HTTP) ??
+      parseCookieValue(cookieHeader, ADMIN_COOKIE_HTTPS));
+  if (!rawVal) return false;
+
+  const parts = rawVal.split(".");
+  if (parts.length !== 3 || parts[0] !== "v1") return false;
+  const expSec = Number(parts[1]);
+  if (!Number.isSafeInteger(expSec) || expSec <= Math.floor(Date.now() / 1000)) {
+    return false;
+  }
+  const expected = signAdminSession(expSec, secret);
+  return constantTimeEquals(rawVal, expected);
+}
+
+export function isAdminAuthenticated(req?: Request): boolean {
+  const secret = getConfiguredAdminToken();
+  if (!secret || !req || isAdminTokenWeakForProduction(secret)) return false;
+
+  if (hasValidAdminSessionCookie(req)) return true;
+
+  const authHeader = req.headers.get("authorization") ?? "";
+  const bearerMatch = /^bearer\s+(.+)$/i.exec(authHeader.trim());
+  const bearer = bearerMatch?.[1]?.trim() ?? "";
+  const headerToken = req.headers.get("x-admin-token")?.trim() ?? "";
+  const candidate = bearer || headerToken;
+  return Boolean(candidate && constantTimeEquals(candidate, secret));
 }
 
 export type OriginalAssetAccessMode = "disabled" | "admin" | "public";
@@ -62,37 +187,39 @@ export type OriginalAssetAccessMode = "disabled" | "admin" | "public";
  * Resolves deployment capability mode for serving original un-tokenized files
  * (`GET /api/image/:name` and `GET /api/document/:name`):
  * - `"disabled"`: Never serve raw originals (tokens + Section III previews only).
- * - `"admin"`: Require valid `TINYTOKEN_ADMIN_TOKEN` (Bearer or `X-Admin-Token`).
+ * - `"admin"`: Require valid admin session cookie or `TINYTOKEN_ADMIN_TOKEN` Bearer/header.
  * - `"public"`: Serve originals openly (intended for local desktop / public galleries).
  *
- * Defaults to `"disabled"` when `TINYTOKEN_ADMIN_TOKEN` is configured (protected deployment),
- * and `"public"` otherwise (local desktop development).
+ * Defaults to `"disabled"` when `TINYTOKEN_ADMIN_TOKEN` is configured or on non-localhost hosts,
+ * and `"public"` for local desktop development.
  */
 export function getOriginalAssetAccessMode(): OriginalAssetAccessMode {
   const raw = Bun.env.ORIGINAL_ASSET_ACCESS?.trim().toLowerCase();
   if (raw === "disabled" || raw === "admin" || raw === "public") {
     return raw;
   }
-  return Bun.env.TINYTOKEN_ADMIN_TOKEN?.trim() ? "disabled" : "public";
+  return getConfiguredAdminToken() || !isLocalDevHost() ? "disabled" : "public";
 }
 
 /**
- * Verifies `TINYTOKEN_ADMIN_TOKEN` via `Authorization: Bearer <token>` or `X-Admin-Token`.
- * Returns a `401`/`403` error Response when unauthorized, or `null` when valid.
+ * Verifies admin authentication via `HttpOnly` session cookie, `Authorization: Bearer <token>`
+ * (case-insensitive), or `X-Admin-Token`. Returns `401`/`403`/`503` when unauthorized, or `null` when valid.
  */
 export function verifyAdminToken(req?: Request): Response | null {
-  const requiredToken = Bun.env.TINYTOKEN_ADMIN_TOKEN?.trim();
+  const requiredToken = getConfiguredAdminToken();
   if (!requiredToken) {
     return errorResponse("Administrator token is not configured on this server", 403);
+  }
+  if (isAdminTokenWeakForProduction(requiredToken)) {
+    return errorResponse(
+      `Administrator token must be at least ${MIN_PROD_ADMIN_TOKEN_LEN} characters on non-localhost deployments`,
+      503,
+    );
   }
   if (!req) {
     return errorResponse("Missing request context for authenticated operation", 401);
   }
-  const authHeader = req.headers.get("authorization") ?? "";
-  const bearer = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
-  const headerToken = req.headers.get("x-admin-token")?.trim() ?? "";
-  const candidate = bearer || headerToken;
-  if (!candidate || !constantTimeEquals(candidate, requiredToken)) {
+  if (!isAdminAuthenticated(req)) {
     return errorResponse("Unauthorized request", 401);
   }
   return null;
@@ -113,38 +240,28 @@ export function authorizeOriginalAssetAccess(req?: Request): Response | null {
 }
 
 /**
- * Guards destructive or CPU-intensive `POST` endpoints (`/api/index/rebuild`, `/api/token/:id/mutate`)
- * against cross-origin browser requests (`fetch`, `XMLHttpRequest`, `<form>`, and `mode: "no-cors"`).
- * Returns a `403`/`401`/`415` error `Response` when blocked, or `null` when safe to proceed.
+ * Verifies same-origin browser CSRF protections (`Sec-Fetch-Site`, `Origin`/`Referer` vs
+ * canonical `APP_PUBLIC_ORIGIN`, and non-simple `Content-Type`).
  */
-export function verifySameOriginMutation(req?: Request, allowedContentTypes?: string[]): Response | null {
+export function verifySameOriginHeaders(req?: Request, allowedContentTypes?: string[]): Response | null {
   if (!req) {
     return errorResponse("Missing request context for mutating operation", 403);
   }
 
-  // 1. Optional Admin Bearer / Header token enforcement when TINYTOKEN_ADMIN_TOKEN is configured
-  const requiredToken = Bun.env.TINYTOKEN_ADMIN_TOKEN?.trim();
-  if (requiredToken) {
-    const unauthorized = verifyAdminToken(req);
-    if (unauthorized) return unauthorized;
-  }
-
-  // 2. W3C Fetch Metadata check (browser-enforced, unspoofable from web JS)
+  // 1. W3C Fetch Metadata check (browser-enforced, unspoofable from web JS)
   const secFetchSite = req.headers.get("sec-fetch-site")?.trim().toLowerCase();
   if (secFetchSite && secFetchSite !== "same-origin" && secFetchSite !== "none") {
     return errorResponse("Cross-origin POST forbidden (Sec-Fetch-Site)", 403);
   }
 
-  // 3. Strict Origin header verification (sent by browsers on all CORS and same/cross-origin POSTs)
-  let serverOrigin: string;
-  try {
-    serverOrigin = new URL(req.url).origin;
-  } catch {
-    return errorResponse("Invalid request URL", 400);
+  // 2. Strict Origin header verification against canonical APP_PUBLIC_ORIGIN (supports Caddy TLS proxy)
+  const expectedOrigin = getExpectedOrigin(req);
+  if (!expectedOrigin) {
+    return errorResponse("Invalid server origin configuration", 400);
   }
 
   const origin = req.headers.get("origin")?.trim();
-  if (origin && origin !== serverOrigin) {
+  if (origin && origin !== expectedOrigin) {
     return errorResponse("Cross-origin POST forbidden (Origin mismatch)", 403);
   }
 
@@ -153,7 +270,7 @@ export function verifySameOriginMutation(req?: Request, allowedContentTypes?: st
     const referer = req.headers.get("referer")?.trim();
     if (referer) {
       try {
-        if (new URL(referer).origin !== serverOrigin) {
+        if (new URL(referer).origin !== expectedOrigin) {
           return errorResponse("Cross-origin POST forbidden (Referer mismatch)", 403);
         }
       } catch {
@@ -162,7 +279,7 @@ export function verifySameOriginMutation(req?: Request, allowedContentTypes?: st
     }
   }
 
-  // 4. Require non-simple Content-Type so HTML `<form>` and `fetch(..., { mode: "no-cors" })`
+  // 3. Require non-simple Content-Type so HTML `<form>` and `fetch(..., { mode: "no-cors" })`
   //    simple cross-origin requests cannot bypass preflight checks.
   const contentType = (req.headers.get("content-type") ?? "").toLowerCase();
   const allowed = allowedContentTypes ?? ["application/json"];
@@ -172,6 +289,30 @@ export function verifySameOriginMutation(req?: Request, allowedContentTypes?: st
   }
 
   return null;
+}
+
+/**
+ * Guards state-mutating `POST` endpoints against unauthorized writes and cross-origin CSRF.
+ * - Fails CLOSED on non-localhost deployments when `TINYTOKEN_ADMIN_TOKEN` is unset or weak.
+ * - Accepts stateless `HttpOnly; SameSite=Strict` admin cookie or Bearer/`X-Admin-Token`.
+ */
+export function verifySameOriginMutation(req?: Request, allowedContentTypes?: string[]): Response | null {
+  if (!req) {
+    return errorResponse("Missing request context for mutating operation", 403);
+  }
+
+  const requiredToken = getConfiguredAdminToken();
+  if (requiredToken) {
+    const unauthorized = verifyAdminToken(req);
+    if (unauthorized) return unauthorized;
+  } else if (!isLocalDevHost() && Bun.env.TINYTOKEN_ALLOW_UNAUTHENTICATED_MUTATIONS !== "true") {
+    return errorResponse(
+      "Mutations disabled: TINYTOKEN_ADMIN_TOKEN must be configured on non-localhost deployments",
+      503,
+    );
+  }
+
+  return verifySameOriginHeaders(req, allowedContentTypes);
 }
 
 /**
@@ -318,18 +459,13 @@ export function corsResponse(
     return errorResponse("Cross-origin preflight forbidden", 403);
   }
 
-  const isSameOrigin = (() => {
-    try {
-      return req ? allowedOrigin === new URL(req.url).origin : false;
-    } catch {
-      return false;
-    }
-  })();
+  const expectedOrigin = req ? getExpectedOrigin(req) : null;
+  const isSameOrigin = Boolean(expectedOrigin && allowedOrigin === expectedOrigin);
 
   const headers: Record<string, string> = {
     "Access-Control-Allow-Origin": allowedOrigin,
     "Access-Control-Allow-Methods": isSameOrigin ? "GET, POST, OPTIONS" : "GET, OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type, X-Session-ID, X-Correlation-ID",
+    "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Admin-Token, X-Session-ID, X-Correlation-ID",
     "Vary": "Origin",
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",

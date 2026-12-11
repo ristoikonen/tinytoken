@@ -33,17 +33,40 @@ function escapeHtml(str) {
   })[c]);
 }
 
+const ALLOWED_LOG_TYPES = new Set(['info', 'cyan', 'success', 'error', 'warn']);
+const ALLOWED_TRAIT_CATEGORIES = new Set(['Silhouette', 'Texture', 'ColorSpace', 'StructuralGrid']);
+
+function clampByte(n) {
+  const num = Number(n);
+  if (!Number.isFinite(num)) return 0;
+  return Math.max(0, Math.min(255, Math.round(num)));
+}
+
+function isSafeSameOriginAssetUrl(url, allowedPrefixes) {
+  if (typeof url !== 'string') return false;
+  const trimmed = url.trim();
+  if (!trimmed || trimmed.startsWith('//') || /[\x00-\x1f\x7f\\]/.test(trimmed)) return false;
+  return allowedPrefixes.some(prefix => trimmed.startsWith(prefix));
+}
+
 function logDebug(msg, type = 'info') {
   const elLog = document.getElementById('terminal-debug-log');
   if (!elLog) return;
+  const safeType = ALLOWED_LOG_TYPES.has(type) ? type : 'info';
   const now = new Date();
   const timeStr = now.toTimeString().split(' ')[0];
   const lines = String(msg).split('\n');
   for (const line of lines) {
     if (!line.trim()) continue;
     const lineEl = document.createElement('div');
-    lineEl.className = `terminal-line ${type}`;
-    lineEl.innerHTML = `<span class="terminal-time">${timeStr}</span><span class="terminal-prompt">&gt;</span>${escapeHtml(line)}`;
+    lineEl.className = `terminal-line ${safeType}`;
+    const timeEl = document.createElement('span');
+    timeEl.className = 'terminal-time';
+    timeEl.textContent = timeStr;
+    const promptEl = document.createElement('span');
+    promptEl.className = 'terminal-prompt';
+    promptEl.textContent = '>';
+    lineEl.append(timeEl, promptEl, document.createTextNode(line));
     elLog.appendChild(lineEl);
   }
   elLog.scrollTop = elLog.scrollHeight;
@@ -191,36 +214,59 @@ async function runSearch({ selectFirstSimilar = false } = {}) {
 }
 
 function renderGrid() {
-  elGrid.innerHTML = '';
+  elGrid.replaceChildren();
   for (const hit of currentHits) {
     const card = document.createElement('div');
     card.className = 'token-card' + (hit.id === selectedTokenId ? ' selected' : '');
     card.onclick = () => selectToken(hit.id);
 
-    const safeFilename = escapeHtml(hit.filename);
-    const simBadge = hit.similarityScore !== undefined
-      ? `<span class="micro-tag sim mono">${escapeHtml(String(hit.similarityScore))}% MATCH</span>`
-      : `<span class="micro-tag mono">${escapeHtml(hit.previewFormat || '')}</span>`;
-    const pageBadge = (hit.page && hit.page > 1)
-      ? `<span class="micro-tag mono">P.${hit.page}</span>`
-      : '';
+    const thumbWrap = document.createElement('div');
+    thumbWrap.className = 'thumb-wrap';
 
-    card.innerHTML = `
-      <div class="thumb-wrap">
-        <canvas class="thumb-canvas" width="16" height="16"></canvas>
-        <div class="card-badge-top">
-          ${simBadge}
-          ${pageBadge}
-        </div>
-      </div>
-      <div class="card-title mono" title="${safeFilename}">${safeFilename}</div>
-      <div class="card-sub mono">
-        <span>${hit.width}×${hit.height}</span>
-        <span style="color:var(--text-medium);">${(hit.tokenSize / 1024).toFixed(1)}KB</span>
-      </div>
-    `;
+    const canvas = document.createElement('canvas');
+    canvas.className = 'thumb-canvas';
+    canvas.width = 16;
+    canvas.height = 16;
 
-    const canvas = card.querySelector('canvas');
+    const badgeTop = document.createElement('div');
+    badgeTop.className = 'card-badge-top';
+
+    const simTag = document.createElement('span');
+    if (hit.similarityScore !== undefined) {
+      simTag.className = 'micro-tag sim mono';
+      simTag.textContent = `${Number(hit.similarityScore) || 0}% MATCH`;
+    } else {
+      simTag.className = 'micro-tag mono';
+      simTag.textContent = String(hit.previewFormat || '');
+    }
+    badgeTop.appendChild(simTag);
+
+    const pageNum = Number(hit.page) || 0;
+    if (pageNum > 1) {
+      const pageTag = document.createElement('span');
+      pageTag.className = 'micro-tag mono';
+      pageTag.textContent = `P.${pageNum}`;
+      badgeTop.appendChild(pageTag);
+    }
+
+    thumbWrap.append(canvas, badgeTop);
+
+    const titleEl = document.createElement('div');
+    titleEl.className = 'card-title mono';
+    const filenameStr = String(hit.filename ?? '');
+    titleEl.title = filenameStr;
+    titleEl.textContent = filenameStr;
+
+    const subEl = document.createElement('div');
+    subEl.className = 'card-sub mono';
+    const dimSpan = document.createElement('span');
+    dimSpan.textContent = `${Number(hit.width) || 0}×${Number(hit.height) || 0}`;
+    const sizeSpan = document.createElement('span');
+    sizeSpan.style.color = 'var(--text-medium)';
+    sizeSpan.textContent = `${((Number(hit.tokenSize) || 0) / 1024).toFixed(1)}KB`;
+    subEl.append(dimSpan, sizeSpan);
+
+    card.append(thumbWrap, titleEl, subEl);
     renderVqHexToCanvas(hit.vqHex, canvas);
     elGrid.appendChild(card);
   }
@@ -374,33 +420,67 @@ function renderTraits(traits) {
   const elTraitsContainer = document.getElementById('traits-container');
   const elTraitsStatus = document.getElementById('traits-status');
 
+  elTraitsContainer.replaceChildren();
   if (traits && traits.length > 0) {
     const verifiedCount = traits.filter(tr => tr.isManuallyVerified).length;
     elTraitsStatus.textContent = `${traits.length} DETECTED (${verifiedCount} VERIFIED)`;
 
-    elTraitsContainer.innerHTML = traits.slice(0, 6).map(tr => {
+    for (const tr of traits.slice(0, 6)) {
       const marker = tr.isManuallyVerified ? '🌟' : '🤖';
-      const rgbColor = `rgb(${tr.rgb.r}, ${tr.rgb.g}, ${tr.rgb.b})`;
-      return `
-        <div class="trait-chip trait-cat-${tr.category}" title="${escapeHtml(tr.name)} [ID #${tr.tokenId}] • ${tr.percentage}% of grid (${tr.count} cells)">
-          <span class="trait-badge-dot" style="background:${rgbColor};"></span>
-          <span>${marker} <b>${escapeHtml(tr.category)}:</b> ${escapeHtml(tr.name)}</span>
-          <span style="opacity:0.75;font-weight:400;">(${tr.percentage}%)</span>
-        </div>
-      `;
-    }).join('');
+      const safeCategory = ALLOWED_TRAIT_CATEGORIES.has(tr.category) ? tr.category : 'ColorSpace';
+      const r = clampByte(tr.rgb?.r);
+      const g = clampByte(tr.rgb?.g);
+      const b = clampByte(tr.rgb?.b);
+      const tokenId = Number(tr.tokenId) || 0;
+      const pct = Number(tr.percentage) || 0;
+      const count = Number(tr.count) || 0;
+
+      const chip = document.createElement('div');
+      chip.className = `trait-chip trait-cat-${safeCategory}`;
+      chip.title = `${String(tr.name ?? '')} [ID #${tokenId}] • ${pct}% of grid (${count} cells)`;
+
+      const dot = document.createElement('span');
+      dot.className = 'trait-badge-dot';
+      dot.style.backgroundColor = `rgb(${r}, ${g}, ${b})`;
+
+      const labelSpan = document.createElement('span');
+      const catBold = document.createElement('b');
+      catBold.textContent = `${String(tr.category ?? '')}:`;
+      labelSpan.append(
+        document.createTextNode(`${marker} `),
+        catBold,
+        document.createTextNode(` ${String(tr.name ?? '')}`),
+      );
+
+      const pctSpan = document.createElement('span');
+      pctSpan.style.opacity = '0.75';
+      pctSpan.style.fontWeight = '400';
+      pctSpan.textContent = `(${pct}%)`;
+
+      chip.append(dot, labelSpan, pctSpan);
+      elTraitsContainer.appendChild(chip);
+    }
   } else {
     elTraitsStatus.textContent = '0 DETECTED';
-    elTraitsContainer.innerHTML = '<span class="trait-empty mono">No visual traits detected in this token</span>';
+    const empty = document.createElement('span');
+    empty.className = 'trait-empty mono';
+    empty.textContent = 'No visual traits detected in this token';
+    elTraitsContainer.appendChild(empty);
   }
 }
 
 function updateViewerStage() {
   if (!currentTokenDetail) return;
   renderVqHexToCanvas(currentTokenDetail.vqHex, elViewerCanvas);
+  const rawSourcePath = currentTokenDetail.metadata?.sourcePath || '';
+  const safeDocUrl = isSafeSameOriginAssetUrl(rawSourcePath, ['/api/document/']) ? rawSourcePath : '';
+  const safeImgUrl = isSafeSameOriginAssetUrl(rawSourcePath, ['/api/image/']) ? rawSourcePath : '';
+  const safePreviewUrl = isSafeSameOriginAssetUrl(currentTokenDetail.previewUrl, ['/api/token/'])
+    ? currentTokenDetail.previewUrl
+    : '';
   const isDocument =
     currentTokenDetail.metadata?.mimeType === 'application/pdf' ||
-    (currentTokenDetail.metadata?.sourcePath || '').startsWith('/api/document/');
+    Boolean(safeDocUrl);
 
   if (viewerMode === 'vq') {
     elViewerImg.style.display = 'none';
@@ -408,19 +488,27 @@ function updateViewerStage() {
     elViewerCanvas.style.display = 'block';
   } else if (viewerMode === 'full') {
     elViewerCanvas.style.display = 'none';
-    if (isDocument) {
+    if (isDocument && safeDocUrl) {
       elViewerImg.style.display = 'none';
       elViewerPdf.style.display = 'block';
-      elViewerPdf.src = currentTokenDetail.metadata.sourcePath;
-    } else {
+      elViewerPdf.src = safeDocUrl;
+    } else if (safeImgUrl) {
       elViewerPdf.style.display = 'none';
       elViewerImg.style.display = 'block';
-      elViewerImg.src = currentTokenDetail.metadata.sourcePath;
+      elViewerImg.src = safeImgUrl;
+    } else if (safePreviewUrl) {
+      elViewerPdf.style.display = 'none';
+      elViewerImg.style.display = 'block';
+      elViewerImg.src = safePreviewUrl;
+    } else {
+      elViewerImg.style.display = 'none';
+      elViewerPdf.style.display = 'none';
+      elViewerCanvas.style.display = 'block';
     }
   } else {
     // PREVIEW mode with failover to VQ Canvas so viewer is NEVER black
     elViewerPdf.style.display = 'none';
-    const hasRaster = (currentTokenDetail.byteMap?.section3PreviewBytes || 0) > 0;
+    const hasRaster = (currentTokenDetail.byteMap?.section3PreviewBytes || 0) > 0 && Boolean(safePreviewUrl);
     if (!hasRaster) {
       elViewerImg.style.display = 'none';
       elViewerCanvas.style.display = 'block';
@@ -431,7 +519,7 @@ function updateViewerStage() {
         elViewerImg.style.display = 'none';
         elViewerCanvas.style.display = 'block';
       };
-      elViewerImg.src = currentTokenDetail.previewUrl;
+      elViewerImg.src = safePreviewUrl;
     }
   }
   applyZoomTransform();
@@ -821,7 +909,8 @@ if (elBtnGooglePhotos) {
 document.getElementById('btn-clear-debug')?.addEventListener('click', () => {
   const elLog = document.getElementById('terminal-debug-log');
   if (elLog) {
-    elLog.innerHTML = `<div class="terminal-line cyan"><span class="terminal-time">${new Date().toTimeString().split(' ')[0]}</span><span class="terminal-prompt">&gt;</span>Debug console cleared.</div>`;
+    elLog.replaceChildren();
+    logDebug('Debug console cleared.', 'cyan');
   }
 });
 
@@ -855,7 +944,7 @@ document.getElementById('btn-rebuild').onclick = () => triggerRebuild();
 // Create Archive Panel (1..N folders or Current Filtered View)
 function renderCreateFoldersList() {
   if (!elFoldersList) return;
-  elFoldersList.innerHTML = '';
+  elFoldersList.replaceChildren();
   createFolderPaths.forEach((folderVal, idx) => {
     const row = document.createElement('div');
     row.className = 'folder-row';
@@ -1073,8 +1162,8 @@ document.getElementById('archive-file-input')?.addEventListener('change', async 
   }
 
   const btn = document.getElementById('btn-upload-archive');
-  const origText = btn.innerHTML;
-  btn.innerText = '⏳ Validating & Swapping...';
+  const origText = btn.textContent;
+  btn.textContent = '⏳ Validating & Swapping...';
 
   try {
     const res = await fetch('/api/archive/swap', {
@@ -1093,7 +1182,7 @@ document.getElementById('archive-file-input')?.addEventListener('change', async 
   } catch (err) {
     alert(`Upload error: ${err.message || String(err)}`);
   } finally {
-    btn.innerHTML = origText;
+    btn.textContent = origText;
     e.target.value = '';
   }
 });
@@ -1161,8 +1250,55 @@ window.addEventListener('keydown', (e) => {
   }
 });
 
+// Admin session lock/unlock (stateless HttpOnly; SameSite=Strict cookie)
+let adminAuthenticated = false;
+async function refreshAdminStatus() {
+  const btn = document.getElementById('btn-admin-auth');
+  if (!btn) return;
+  try {
+    const res = await fetch('/api/admin/status').then(r => r.json());
+    if (!res?.adminRequired) {
+      btn.style.display = 'none';
+      return;
+    }
+    adminAuthenticated = Boolean(res.authenticated);
+    btn.style.display = 'inline-flex';
+    btn.textContent = adminAuthenticated ? '🔓 Admin' : '🔒 Admin';
+    btn.classList.toggle('btn-active', adminAuthenticated);
+  } catch {}
+}
+
+document.getElementById('btn-admin-auth')?.addEventListener('click', async () => {
+  if (adminAuthenticated) {
+    if (!confirm('Lock administrator session and clear HttpOnly cookie?')) return;
+    await fetch('/api/admin/logout', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+    });
+    await refreshAdminStatus();
+    logDebug('[AUTH] Administrator session locked.', 'cyan');
+    return;
+  }
+  const token = prompt('Enter administrator token to unlock write operations:');
+  if (!token || !token.trim()) return;
+  const res = await fetch('/api/admin/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ token: token.trim() }),
+  });
+  if (res.ok) {
+    await refreshAdminStatus();
+    logDebug('[AUTH] Administrator session unlocked (HttpOnly cookie set).', 'success');
+  } else {
+    const data = await res.json().catch(() => ({}));
+    alert(`Admin unlock failed: ${data.error || res.status}`);
+  }
+});
+
 (async () => {
   try {
+    await refreshAdminStatus();
     await loadStatsAndCodebook();
     await runSearch();
   } catch (err) {

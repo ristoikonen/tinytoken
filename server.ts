@@ -14,10 +14,15 @@ import type { Win11TokenPipeline } from "./utils/indexer";
 import {
   applyBaselineSecurityHeaders,
   assetResponse,
+  clearAdminSessionCookie,
+  constantTimeEquals,
   corsResponse,
+  createAdminSessionCookie,
   errorResponse,
   htmlResponse,
+  isAdminAuthenticated,
   jsonResponse,
+  verifySameOriginHeaders,
   verifySameOriginMutation,
 } from "./utils/response";
 import {
@@ -274,6 +279,59 @@ async function initIndex(): Promise<void> {
 
 // Unified API Route Dispatcher
 async function handleApiRoute(path: string, req: BunRequest, url: URL): Promise<Response> {
+  // Admin session endpoints (stateless HttpOnly; SameSite=Strict HMAC cookie)
+  if (path === "/api/admin/status" && req.method === "GET") {
+    const adminRequired = Boolean(Bun.env.TINYTOKEN_ADMIN_TOKEN?.trim());
+    const res = jsonResponse({
+      success: true,
+      adminRequired,
+      authenticated: adminRequired ? isAdminAuthenticated(req) : true,
+    });
+    res.headers.set("Cache-Control", "no-store");
+    return res;
+  }
+
+  if (path === "/api/admin/login" && req.method === "POST") {
+    const sameOriginErr = verifySameOriginHeaders(req, ["application/json"]);
+    if (sameOriginErr) return sameOriginErr;
+
+    const requiredToken = Bun.env.TINYTOKEN_ADMIN_TOKEN?.trim();
+    if (!requiredToken) {
+      return errorResponse("Administrator token is not configured on this server", 503);
+    }
+
+    let candidate = "";
+    try {
+      const body = (await req.json()) as { token?: string };
+      candidate = typeof body?.token === "string" ? body.token.trim() : "";
+    } catch {
+      return errorResponse("Invalid JSON payload", 400);
+    }
+
+    if (!candidate || !constantTimeEquals(candidate, requiredToken)) {
+      return errorResponse("Invalid administrator token", 401);
+    }
+
+    const cookie = createAdminSessionCookie(req);
+    if (!cookie) {
+      return errorResponse("Administrator token does not meet minimum strength requirements", 503);
+    }
+
+    const res = jsonResponse({ success: true, authenticated: true });
+    res.headers.set("Set-Cookie", cookie);
+    res.headers.set("Cache-Control", "no-store");
+    return res;
+  }
+
+  if (path === "/api/admin/logout" && req.method === "POST") {
+    const sameOriginErr = verifySameOriginHeaders(req, ["application/json"]);
+    if (sameOriginErr) return sameOriginErr;
+    const res = jsonResponse({ success: true, authenticated: false });
+    res.headers.set("Set-Cookie", clearAdminSessionCookie(req));
+    res.headers.set("Cache-Control", "no-store");
+    return res;
+  }
+
   // Default-deny security guard for ALL state-mutating API methods (defense-in-depth)
   if (req.method !== "GET" && req.method !== "HEAD" && req.method !== "OPTIONS") {
     const allowedContentTypes =
