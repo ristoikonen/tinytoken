@@ -12,6 +12,8 @@ import {
   type CoarseIndex,
 } from "../utils/coarseIndex";
 import { quantizeFloat32ToInt8 } from "../utils/dinoEmbedding";
+import { EmbeddingModelId, TokenFlags } from "../models/token";
+import { CompressedTokenSearchEngine } from "../utils/zipEngine";
 
 function seededRng(seed: number): () => number {
   let s = seed >>> 0 || 1;
@@ -258,4 +260,58 @@ describe("Dense Coarse Vector Index (utils/coarseIndex.ts)", () => {
     expect(r10Rvq2).toBeGreaterThanOrEqual(70);
     expect(abq32Ms).toBeLessThan(exactMs * 0.2);
   }, 30000);
+
+  test("CompressedTokenSearchEngine wires ABQ coarse pruning transparently with exact Top-10 parity on real tokens.zip", async () => {
+    const exactEngine = new CompressedTokenSearchEngine("./data/tokens.zip", {
+      useZip: true,
+      dataDirPath: "./data",
+      coarsePruneThreshold: 999_999,
+    });
+    const coarseEngine = new CompressedTokenSearchEngine("./data/tokens.zip", {
+      useZip: true,
+      dataDirPath: "./data",
+      coarsePruneThreshold: 5,
+      coarseIndexMode: "abq32",
+    });
+
+    await exactEngine.buildIndex();
+    await coarseEngine.buildIndex();
+
+    expect(exactEngine.getCoarseIndexStats().active).toBe(false);
+
+    const dinoEntries = exactEngine
+      .getAllEntries()
+      .filter(
+        (e) =>
+          e.embeddingModelId === EmbeddingModelId.DINOV3_VITS16_Q8 &&
+          e.dinoEmbedding?.length === 384 &&
+          !e.sourcePath.startsWith("/api/document/") &&
+          (e.flags & TokenFlags.MULTI_PAGE_DOC) === 0 &&
+          (e.flags & TokenFlags.HAS_BGE_EMBEDDING) === 0 &&
+          !(e.bgeEmbedding && e.bgeEmbedding.length > 0),
+      );
+
+    if (dinoEntries.length >= 5) {
+      const stats = coarseEngine.getCoarseIndexStats();
+      expect(stats.active).toBe(true);
+      expect(stats.mode).toBe("abq32");
+      expect(stats.indexedCount).toBe(dinoEntries.length);
+      expect(stats.bytesInRam).toBe(dinoEntries.length * 4);
+
+      const queryId = dinoEntries[0]!.id;
+      const exactHits = exactEngine.searchSimilarVQ(queryId, "", 10);
+      const coarseHits = coarseEngine.searchSimilarVQ(queryId, "", 10);
+
+      expect(coarseHits.length).toBe(exactHits.length);
+      expect(coarseHits[0]!.id).toBe(queryId);
+      expect(coarseHits[0]!.similarityScore).toBe(100);
+      expect(coarseHits.map((h) => h.id)).toEqual(exactHits.map((h) => h.id));
+
+      // Filtered query cleanly bypasses coarse pruning and preserves exact parity
+      const stem = dinoEntries[0]!.filename.slice(0, 4);
+      const exactFiltered = exactEngine.searchSimilarVQ(queryId, stem, 10);
+      const coarseFiltered = coarseEngine.searchSimilarVQ(queryId, stem, 10);
+      expect(coarseFiltered.map((h) => h.id)).toEqual(exactFiltered.map((h) => h.id));
+    }
+  });
 });

@@ -27,6 +27,12 @@ import {
   computeBgeSimilarityPct,
   hexToBgeEmbedding,
 } from "./bgeEmbedding";
+import {
+  buildAbqIndex,
+  scanCoarseCandidates,
+  toUnitFloat32,
+  type CoarseIndex,
+} from "./coarseIndex";
 import { dinoEmbeddingToHex, hexToDinoEmbedding } from "./dinoEmbedding";
 import { crc32 } from "./galois";
 import { previewFormatToLabel } from "./imagePreview";
@@ -290,7 +296,11 @@ export async function writeNativeTokenZipArchive(
 export interface SearchEngineOptions {
   useZip?: boolean;
   dataDirPath?: string;
+  coarsePruneThreshold?: number;
+  coarseIndexMode?: "abq32" | "abq16";
 }
+
+const DEFAULT_COARSE_PRUNE_THRESHOLD = 1000;
 
 /**
  * In-Memory Compressed Token & VQ Search Engine
@@ -298,6 +308,8 @@ export interface SearchEngineOptions {
 export class CompressedTokenSearchEngine {
   private metadataIndex: Map<string, ZipTokenIndexEntry> = new Map();
   private metadataStore: ZipTokenIndexEntry[] = [];
+  private dinoCoarseIndex: CoarseIndex | null = null;
+  private coarseToStoreIdx: Int32Array | null = null;
   private zipFilePath: string;
   private dataDirPath: string;
   private options?: SearchEngineOptions;
@@ -347,6 +359,76 @@ export class CompressedTokenSearchEngine {
     return this.metadataIndex.get(idOrEntryName);
   }
 
+  private getCoarsePruneThreshold(): number {
+    if (this.options?.coarsePruneThreshold !== undefined) {
+      return Math.max(1, this.options.coarsePruneThreshold);
+    }
+    const envVal = Number(Bun.env.COARSE_PRUNE_THRESHOLD);
+    return Number.isFinite(envVal) && envVal >= 1 ? envVal : DEFAULT_COARSE_PRUNE_THRESHOLD;
+  }
+
+  private getCoarseIndexMode(): "abq32" | "abq16" {
+    if (this.options?.coarseIndexMode) return this.options.coarseIndexMode;
+    return Bun.env.COARSE_INDEX_MODE?.trim().toLowerCase() === "abq16" ? "abq16" : "abq32";
+  }
+
+  public getCoarseIndexStats(): {
+    active: boolean;
+    mode: "abq32" | "abq16";
+    indexedCount: number;
+    threshold: number;
+    bytesInRam: number;
+  } {
+    const mode = this.dinoCoarseIndex ? (this.dinoCoarseIndex.mode as "abq32" | "abq16") : this.getCoarseIndexMode();
+    return {
+      active: this.dinoCoarseIndex !== null,
+      mode,
+      indexedCount: this.dinoCoarseIndex?.count ?? 0,
+      threshold: this.getCoarsePruneThreshold(),
+      bytesInRam: this.dinoCoarseIndex?.codes.byteLength ?? 0,
+    };
+  }
+
+  /**
+   * Builds an L2-resident ABQ coarse index over eligible DINOv3 ViT-S/16 image entries
+   * when archive size reaches `coarsePruneThreshold` (strictly isolated by `embeddingModelId`).
+   */
+  private rebuildDinoCoarseIndex(): void {
+    this.dinoCoarseIndex = null;
+    this.coarseToStoreIdx = null;
+
+    const threshold = this.getCoarsePruneThreshold();
+    const eligibleIndices: number[] = [];
+    for (let i = 0; i < this.metadataStore.length; i++) {
+      const item = this.metadataStore[i]!;
+      if (
+        !this.isDocumentEntry(item) &&
+        item.embeddingModelId === EmbeddingModelId.DINOV3_VITS16_Q8 &&
+        item.dinoEmbedding &&
+        item.dinoEmbedding.length === 384
+      ) {
+        eligibleIndices.push(i);
+      }
+    }
+
+    if (eligibleIndices.length < threshold) {
+      return;
+    }
+
+    const count = eligibleIndices.length;
+    const unitSlab = new Float32Array(count * 384);
+    const mapToStore = new Int32Array(count);
+    for (let c = 0; c < count; c++) {
+      const storeIdx = eligibleIndices[c]!;
+      mapToStore[c] = storeIdx;
+      const dino = this.metadataStore[storeIdx]!.dinoEmbedding!;
+      toUnitFloat32(dino, unitSlab.subarray(c * 384, (c + 1) * 384));
+    }
+
+    this.dinoCoarseIndex = buildAbqIndex(unitSlab, count, 384, this.getCoarseIndexMode());
+    this.coarseToStoreIdx = mapToStore;
+  }
+
   /**
    * Reads the ZIP Central Directory and `_index.json` manifest into RAM in < 50 ms using Bun.file().slice().
    * If `APP_ZIP_USE=false` (or unzipped directory mode), indexes `*.token` files directly from data directory.
@@ -355,10 +437,13 @@ export class CompressedTokenSearchEngine {
     const startNs = Bun.nanoseconds();
     this.metadataIndex.clear();
     this.metadataStore = [];
+    this.dinoCoarseIndex = null;
+    this.coarseToStoreIdx = null;
 
     if (!this.isZipMode()) {
       await this.buildIndexFromDirectory();
       if (this.metadataStore.length > 0 || !(await Bun.file(this.zipFilePath).exists())) {
+        this.rebuildDinoCoarseIndex();
         this.lastBootIndexMs = Math.round(((Bun.nanoseconds() - startNs) / 1e6) * 100) / 100;
         return;
       }
@@ -369,6 +454,7 @@ export class CompressedTokenSearchEngine {
       if (this.metadataStore.length === 0) {
         await this.buildIndexFromDirectory();
       }
+      this.rebuildDinoCoarseIndex();
       this.lastBootIndexMs = Math.round(((Bun.nanoseconds() - startNs) / 1e6) * 100) / 100;
       return;
     }
@@ -549,6 +635,7 @@ export class CompressedTokenSearchEngine {
       }
     }
 
+    this.rebuildDinoCoarseIndex();
     this.lastBootIndexMs = Math.round(((Bun.nanoseconds() - startNs) / 1e6) * 100) / 100;
   }
 
@@ -795,7 +882,36 @@ export class CompressedTokenSearchEngine {
       bgeSimilarity: number | null;
     }> = [];
 
-    for (const item of this.metadataStore) {
+    // Coarse ABQ pruning when archive exceeds threshold on unfiltered DINOv3 image queries
+    let itemsToScore: ReadonlyArray<ZipTokenIndexEntry> = this.metadataStore;
+    if (
+      this.dinoCoarseIndex &&
+      this.coarseToStoreIdx &&
+      !queryIsDocument &&
+      lowerFilter === "" &&
+      queryDino &&
+      queryDino.length === 384 &&
+      queryModelId === EmbeddingModelId.DINOV3_VITS16_Q8
+    ) {
+      const queryUnit = toUnitFloat32(queryDino);
+      const minBudget = this.dinoCoarseIndex.bytesPerCode === 2 ? 500 : 300;
+      const budget = Math.max(limit * 4, minBudget);
+      const candOrdinals = scanCoarseCandidates(queryUnit, this.dinoCoarseIndex, budget);
+      const pruned: ZipTokenIndexEntry[] = [];
+      let sawTarget = false;
+      for (let c = 0; c < candOrdinals.length; c++) {
+        const entry = this.metadataStore[this.coarseToStoreIdx[candOrdinals[c]!]!]!;
+        if (targetId && entry.id === targetId) sawTarget = true;
+        pruned.push(entry);
+      }
+      if (targetId && !sawTarget) {
+        const selfEntry = this.metadataIndex.get(targetId);
+        if (selfEntry) pruned.push(selfEntry);
+      }
+      itemsToScore = pruned;
+    }
+
+    for (const item of itemsToScore) {
       if (
         lowerFilter &&
         !item.filename.toLowerCase().includes(lowerFilter) &&

@@ -116,6 +116,7 @@ export class TokenApiHandlers {
       capabilities: {
         originalAssets: originalAssetAccess !== "disabled",
       },
+      coarseIndex: this.engine.getCoarseIndexStats ? this.engine.getCoarseIndexStats() : null,
     });
   }
 
