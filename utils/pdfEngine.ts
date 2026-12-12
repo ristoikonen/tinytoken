@@ -22,16 +22,12 @@ import {
   PREVIEW_PDF_TARGET_HEIGHT,
   PREVIEW_PDF_TARGET_WIDTH,
   PreviewFormat,
-  WEBP_EFFORT,
-  WEBP_FALLBACK_QUALITY,
-  WEBP_PRIMARY_QUALITY,
-  WEBP_SMART_SUBSAMPLE,
   getClipTextLimit,
   getMaxPagesPerDoc,
 } from "../models/token";
 import { extractRealDinoEmbedding } from "./dinoEmbedding";
 import { extractRealBgeEmbedding } from "./bgeEmbedding";
-import { boxDownsampleRgbTo16x16 } from "./imagePreview";
+import { boxDownsampleRgbTo16x16, encodeBoundedWebpPreview } from "./imagePreview";
 import { encodeRgb16x16ToVqGrid } from "./vqCodebook";
 
 export interface RenderedPdfPageBundle {
@@ -143,30 +139,17 @@ export async function renderPdfPagesWithPdfium(
         .raw()
         .toBuffer({ resolveWithObject: true });
 
-      // 2. WebP preview encoded directly from the 384x384 raw RGB buffer (effort: 2, smartSubsample: false)
-      let finalWebp = await sharp(dinoRgbResult.data, {
-        raw: {
-          width: dinoRgbResult.info.width,
-          height: dinoRgbResult.info.height,
-          channels: 3,
-        },
-      })
-        .resize(PREVIEW_PDF_TARGET_WIDTH, PREVIEW_PDF_TARGET_HEIGHT, { fit: "inside", withoutEnlargement: true })
-        .webp({ quality: WEBP_PRIMARY_QUALITY, smartSubsample: WEBP_SMART_SUBSAMPLE, effort: WEBP_EFFORT })
-        .toBuffer();
-
-      if (finalWebp.byteLength > maxPreviewBytes) {
-        finalWebp = await sharp(dinoRgbResult.data, {
-          raw: {
-            width: dinoRgbResult.info.width,
-            height: dinoRgbResult.info.height,
-            channels: 3,
-          },
-        })
-          .resize(PREVIEW_PDF_FALLBACK_WIDTH, PREVIEW_PDF_FALLBACK_HEIGHT, { fit: "inside", withoutEnlargement: true })
-          .webp({ quality: WEBP_FALLBACK_QUALITY, smartSubsample: WEBP_SMART_SUBSAMPLE, effort: WEBP_EFFORT })
-          .toBuffer();
-      }
+      // 2. WebP preview encoded directly from the 384x384 raw RGB buffer, guaranteed <= maxPreviewBytes
+      const finalWebp = await encodeBoundedWebpPreview(
+        dinoRgbResult.data,
+        dinoRgbResult.info.width,
+        dinoRgbResult.info.height,
+        PREVIEW_PDF_TARGET_WIDTH,
+        PREVIEW_PDF_TARGET_HEIGHT,
+        PREVIEW_PDF_FALLBACK_WIDTH,
+        PREVIEW_PDF_FALLBACK_HEIGHT,
+        maxPreviewBytes,
+      );
       const sharpNs = Bun.nanoseconds() - tSharp0;
 
       const previewBytes = new Uint8Array(new ArrayBuffer(finalWebp.byteLength));

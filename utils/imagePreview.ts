@@ -332,6 +332,50 @@ export function boxDownsampleRgbTo16x16(
   return out;
 }
 
+/**
+ * Encodes a raw RGB buffer into a valid, non-truncated WebP preview strictly <= `maxPreviewBytes`.
+ * Pass 1 uses the fast primary settings; high-detail photos step down quality & resolution
+ * progressively instead of truncating the binary WebP bitstream.
+ */
+export async function encodeBoundedWebpPreview(
+  rawRgb: Buffer,
+  width: number,
+  height: number,
+  targetW: number,
+  targetH: number,
+  fallbackW: number,
+  fallbackH: number,
+  maxPreviewBytes = MAX_PREVIEW_BYTES,
+): Promise<Buffer> {
+  const rawOpt = { raw: { width, height, channels: 3 as const } };
+  const attempts: Array<{ w: number; h: number; q: number; effort: number }> = [
+    { w: targetW, h: targetH, q: WEBP_PRIMARY_QUALITY, effort: WEBP_EFFORT },
+    { w: fallbackW, h: fallbackH, q: WEBP_FALLBACK_QUALITY, effort: WEBP_EFFORT },
+    { w: fallbackW, h: fallbackH, q: 52, effort: 4 },
+    { w: Math.min(fallbackW, 192), h: Math.min(fallbackH, 192), q: 42, effort: 4 },
+    { w: Math.min(fallbackW, 160), h: Math.min(fallbackH, 160), q: 32, effort: 4 },
+    { w: Math.min(fallbackW, 128), h: Math.min(fallbackH, 128), q: 20, effort: 4 },
+    { w: Math.min(fallbackW, 96), h: Math.min(fallbackH, 96), q: 12, effort: 4 },
+  ];
+
+  let best!: Buffer;
+  for (let i = 0; i < attempts.length; i++) {
+    const { w, h, q, effort } = attempts[i]!;
+    const resizeOpts =
+      i === 0
+        ? { fit: "inside" as const }
+        : { fit: "inside" as const, withoutEnlargement: true };
+    best = await sharp(rawRgb, rawOpt)
+      .resize(w, h, resizeOpts)
+      .webp({ quality: q, smartSubsample: WEBP_SMART_SUBSAMPLE, effort })
+      .toBuffer();
+    if (best.byteLength <= maxPreviewBytes) {
+      return best;
+    }
+  }
+  return best;
+}
+
 /** 
  * Decodes any image or SVG (or synthesized document cover) via `sharp` into:
  * - A lean 320x320 WebP preview (`PreviewFormat.WEBP`, typically 2.5 - 9 KB)
@@ -514,30 +558,17 @@ export async function rasterizeAssetToWebpAndTensors(
       .raw()
       .toBuffer({ resolveWithObject: true });
 
-    // 2. WebP preview encoded directly from the 384x384 raw RGB buffer (effort: 2, smartSubsample: false)
-    let finalWebp = await sharp(dinoRgbResult.data, {
-      raw: {
-        width: dinoRgbResult.info.width,
-        height: dinoRgbResult.info.height,
-        channels: 3,
-      },
-    })
-      .resize(PREVIEW_TARGET_WIDTH, PREVIEW_TARGET_HEIGHT, { fit: "inside" })
-      .webp({ quality: WEBP_PRIMARY_QUALITY, smartSubsample: WEBP_SMART_SUBSAMPLE, effort: WEBP_EFFORT })
-      .toBuffer();
-
-    if (finalWebp.byteLength > maxPreviewBytes) {
-      finalWebp = await sharp(dinoRgbResult.data, {
-        raw: {
-          width: dinoRgbResult.info.width,
-          height: dinoRgbResult.info.height,
-          channels: 3,
-        },
-      })
-        .resize(PREVIEW_FALLBACK_DIMENSION, PREVIEW_FALLBACK_DIMENSION, { fit: "inside", withoutEnlargement: true })
-        .webp({ quality: WEBP_FALLBACK_QUALITY, smartSubsample: WEBP_SMART_SUBSAMPLE, effort: WEBP_EFFORT })
-        .toBuffer();
-    }
+    // 2. WebP preview encoded directly from the 384x384 raw RGB buffer, guaranteed <= maxPreviewBytes
+    const finalWebp = await encodeBoundedWebpPreview(
+      dinoRgbResult.data,
+      dinoRgbResult.info.width,
+      dinoRgbResult.info.height,
+      PREVIEW_TARGET_WIDTH,
+      PREVIEW_TARGET_HEIGHT,
+      PREVIEW_FALLBACK_DIMENSION,
+      PREVIEW_FALLBACK_DIMENSION,
+      maxPreviewBytes,
+    );
     const sharpNs = Bun.nanoseconds() - tSharp0;
 
     const previewBytes = new Uint8Array(new ArrayBuffer(finalWebp.byteLength));

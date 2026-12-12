@@ -1973,4 +1973,64 @@ describe("TinyToken GF(2^8) + VQ + SHARK/SNARK Pipeline", () => {
       }
     }
   });
+
+  test("encodeBoundedWebpPreview fits high-entropy images within Section III cap without RIFF truncation, and encodeBinaryToken rejects oversized previews", async () => {
+    const { encodeBoundedWebpPreview } = await import("../utils/imagePreview");
+
+    // High-entropy synthetic 384x384 RGB noise (hardest case for WebP compression)
+    const width = 384;
+    const height = 384;
+    const noisyRgb = Buffer.allocUnsafe(width * height * 3);
+    let seed = 0x13579bdf;
+    for (let i = 0; i < noisyRgb.length; i++) {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      noisyRgb[i] = seed >>> 24;
+    }
+
+    const bounded = await encodeBoundedWebpPreview(
+      noisyRgb,
+      width,
+      height,
+      320,
+      320,
+      240,
+      240,
+      16 * 1024,
+    );
+
+    expect(bounded.byteLength).toBeGreaterThan(12);
+    expect(bounded.byteLength).toBeLessThanOrEqual(16 * 1024);
+    expect(bounded.subarray(0, 4).toString("ascii")).toBe("RIFF");
+    expect(bounded.subarray(8, 12).toString("ascii")).toBe("WEBP");
+    const riffSize = new DataView(bounded.buffer, bounded.byteOffset, bounded.byteLength).getUint32(4, true);
+    expect(bounded.byteLength).toBe(riffSize + 8);
+
+    // Oversized previewBytes passed directly to encodeBinaryToken MUST throw instead of silently truncating
+    const oversized = new Uint8Array(16 * 1024 + 500);
+    await expect(
+      encodeBinaryToken({
+        originalFileSize: 50000,
+        width: 500,
+        height: 375,
+        page: 1,
+        previewFormat: PreviewFormat.WEBP,
+        vqIndices: new Uint8Array(256),
+        metadata: {
+          id: "tok_oversized_preview",
+          filename: "oversized.jpg",
+          sourcePath: "/api/image/oversized.jpg",
+          mimeType: "image/jpeg",
+          page: 1,
+          totalPages: 1,
+          width: 500,
+          height: 375,
+          colorDepth: 24,
+          createdAt: new Date().toISOString(),
+          ocrText: "test",
+          tags: [],
+        },
+        previewBytes: oversized,
+      }),
+    ).rejects.toThrow(/exceeds maximum allowed size/i);
+  });
 });

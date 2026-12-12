@@ -198,12 +198,17 @@ export async function encodeBinaryToken(
     flags |= TokenFlags.QUICKLZ_COMPRESSED;
   }
 
-  // Cap Section III Preview Image so total token never exceeds 25 KB (25,600 bytes)
+  // Enforce Section III Preview Image limit — never silently slice binary image bytes (corrupts WebP/JPEG/PNG)
   const maxAllowedPreview = Math.min(
     SECTION3_MAX_PREVIEW_BYTES,
     MAX_TOKEN_BYTES - SECTION1_HEADER_BYTES - metaBytes.length,
   );
-  const previewBytes = input.previewBytes.subarray(0, maxAllowedPreview);
+  if (input.previewBytes.length > maxAllowedPreview) {
+    throw new Error(
+      `Section III preview exceeds maximum allowed size (${input.previewBytes.length} > ${maxAllowedPreview} bytes); re-encode smaller preview instead of truncating`,
+    );
+  }
+  const previewBytes = input.previewBytes;
 
   const resolvedEmbeddingModelId =
     input.embeddingModelId ??
