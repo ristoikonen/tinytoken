@@ -10,6 +10,25 @@ let dragStartX = 0;
 let dragStartY = 0;
 let crispPixelated = false;
 let activeSimilarTo = '';
+let archiveCacheBust = Date.now();
+
+function resetArchiveViewState() {
+  activeSimilarTo = '';
+  if (elSearch) elSearch.value = '';
+  selectedTokenId = null;
+  currentTokenDetail = null;
+  archiveCacheBust = Date.now();
+  const clearBtn = document.getElementById('btn-clear-sim');
+  if (clearBtn) {
+    clearBtn.classList.remove('btn-active');
+    clearBtn.title = 'Clear search query or similarity filter';
+  }
+  const elSimRow = document.getElementById('traits-similarity-debug');
+  if (elSimRow) {
+    elSimRow.style.display = 'none';
+    elSimRow.textContent = '';
+  }
+}
 
 const elGrid = document.getElementById('token-grid');
 const elSearch = document.getElementById('search-input');
@@ -198,7 +217,15 @@ async function runSearch({ selectFirstSimilar = false } = {}) {
     }
 
     currentHits = res.hits || [];
-    renderGrid();
+
+    // Recover automatically if a stale similarity anchor from a previous archive yields 0 hits
+    if (activeSimilarTo && currentHits.length === 0 && (res.totalIndexed || 0) > 0) {
+      logDebug(`[SIMILARITY] Previous anchor '${activeSimilarTo}' not in active archive; showing all ${res.totalIndexed} tokens.`, 'info');
+      resetArchiveViewState();
+      return await runSearch();
+    }
+
+    renderGrid(res.totalIndexed || 0);
 
     if (selectFirstSimilar && currentHits.length > 0) {
       elGrid.scrollTop = 0;
@@ -213,8 +240,20 @@ async function runSearch({ selectFirstSimilar = false } = {}) {
   }
 }
 
-function renderGrid() {
+function renderGrid(totalIndexed = 0) {
   elGrid.replaceChildren();
+  if (currentHits.length === 0 && totalIndexed > 0) {
+    const emptyEl = document.createElement('div');
+    emptyEl.className = 'mono';
+    emptyEl.style.gridColumn = '1 / -1';
+    emptyEl.style.padding = '24px 12px';
+    emptyEl.style.textAlign = 'center';
+    emptyEl.style.color = 'var(--text-dim)';
+    emptyEl.style.fontSize = '12px';
+    emptyEl.textContent = `No tokens match the active filter (${totalIndexed} indexed). Click Clear to show all.`;
+    elGrid.appendChild(emptyEl);
+    return;
+  }
   for (const hit of currentHits) {
     const card = document.createElement('div');
     card.className = 'token-card' + (hit.id === selectedTokenId ? ' selected' : '');
@@ -476,7 +515,7 @@ function updateViewerStage() {
   const safeDocUrl = isSafeSameOriginAssetUrl(rawSourcePath, ['/api/document/']) ? rawSourcePath : '';
   const safeImgUrl = isSafeSameOriginAssetUrl(rawSourcePath, ['/api/image/']) ? rawSourcePath : '';
   const safePreviewUrl = isSafeSameOriginAssetUrl(currentTokenDetail.previewUrl, ['/api/token/'])
-    ? currentTokenDetail.previewUrl
+    ? `${currentTokenDetail.previewUrl}?v=${archiveCacheBust}`
     : '';
   const isDocument =
     currentTokenDetail.metadata?.mimeType === 'application/pdf' ||
@@ -930,6 +969,7 @@ async function triggerRebuild() {
     const rebuildRes = await res.json().catch(() => null);
     if (rebuildRes?.success) {
       logDebug(`[INDEX] Rebuilt ${rebuildRes.totalTokens} tokens from ${rebuildRes.imageDirectory || rebuildRes.sourceDirectory || createFolderPaths[0]} (${rebuildRes.buildElapsedMs}ms)`, 'success');
+      resetArchiveViewState();
     }
     await loadStatsAndCodebook();
     await runSearch();
@@ -1022,6 +1062,7 @@ document.getElementById('btn-submit-create-archive')?.addEventListener('click', 
         'success'
       );
       toggleCreatePanel(false);
+      resetArchiveViewState();
       await loadStatsAndCodebook();
       await runSearch();
     } else {
@@ -1061,6 +1102,7 @@ document.getElementById('btn-create-from-view')?.addEventListener('click', async
         'success'
       );
       toggleCreatePanel(false);
+      resetArchiveViewState();
       await loadStatsAndCodebook();
       await runSearch();
     } else {
@@ -1174,6 +1216,7 @@ document.getElementById('archive-file-input')?.addEventListener('change', async 
     const data = await res.json();
     if (data.success) {
       alert(`✓ Ingested Archive Generation ${data.generation} (${data.totalTokens} tokens).\nAll ${data.activeRecipesCount || 0} object recipes and visual traits preserved!`);
+      resetArchiveViewState();
       await loadStatsAndCodebook();
       await runSearch();
     } else {

@@ -111,5 +111,13 @@
     "size": 1148652,
     "modified": "2026-12-12T07:15:50.284Z",
     "sha256": "f555e41d1e3bbe93258b76cfd197e0d3dfad72af687673892de90ce8cc28f05f"
+  },
+  {
+    "id": "tokens_2026-12-12_182908_83tok",
+    "filename": "tokens_2026-12-12_182908_83tok.zip",
+    "path": "./data/archives/tokens_2026-12-12_182908_83tok.zip",
+    "size": 1137984,
+    "modified": "2026-12-12T07:29:08.323Z",
+    "sha256": "dfeaeacb8108c36356922e72fdadcf1b8fda15bebc410866c9ec612c709fc673"
   }
 ]
