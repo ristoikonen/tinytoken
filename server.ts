@@ -71,7 +71,8 @@ const INDEXED_DIR_STAMP = `${APP_DATA_DIR}/.indexed_dir`;
 const useZip = Bun.env.APP_ZIP_USE !== "false";
 const port = isTest ? 0 : Number(Bun.env.APP_PORT ?? Bun.env.PORT ?? 3000);
 const host = Bun.env.APP_HOST ?? "localhost";
-const logRequests = false;
+const isDev = !isTest && Bun.env.NODE_ENV === "development";
+const logRequests = Bun.env.LOG_REQUESTS === "true";
 const logPerf = Bun.env.LOG_PERF !== "false";
 
 // Live HTML template reader (always serves latest public/index.html)
@@ -141,11 +142,14 @@ function logPerfTiming(label: string, startNs: number): void {
   console.debug(msg);
 }
 
-// Initialization lifecycle
+// Initialization lifecycle (resets on failure so transient startup errors can retry)
 let initPromise: Promise<void> | null = null;
 export function ensureInitialized(): Promise<void> {
   if (!initPromise) {
-    initPromise = initIndex();
+    initPromise = initIndex().catch((err) => {
+      initPromise = null;
+      throw err;
+    });
   }
   return initPromise;
 }
@@ -165,25 +169,24 @@ async function requestLogging(req: Request, server?: Bun.Server<any>, toConsole:
     console.error("Request error:", error);
     throw error;
   } finally {
-    const durationMs = Math.round(((Bun.nanoseconds() - startNs) / 1e6) * 1000) / 1000;
-    const info = {
-      time: new Date().toISOString(),
-      method: req.method,
-      path: url.pathname,
-      status: status,
-      durationMs,
-      hostname: server?.hostname,
-      port: server?.port,
-      isdevelopment: server?.development,
-      ip: server?.requestIP?.(req)?.address ?? "unknown",
-      userAgent: req.headers.get("user-agent"),
-      referer: req.headers.get("referer"),
-      language: req.headers.get("accept-language"),
-      requesthost: req.headers.get("host"),
-      contentType: req.headers.get("content-type"),
-    };
-
     if (toConsole) {
+      const durationMs = Math.round(((Bun.nanoseconds() - startNs) / 1e6) * 1000) / 1000;
+      const info = {
+        time: new Date().toISOString(),
+        method: req.method,
+        path: url.pathname,
+        status: status,
+        durationMs,
+        hostname: server?.hostname,
+        port: server?.port,
+        isdevelopment: server?.development,
+        ip: server?.requestIP?.(req)?.address ?? "unknown",
+        userAgent: req.headers.get("user-agent"),
+        referer: req.headers.get("referer"),
+        language: req.headers.get("accept-language"),
+        requesthost: req.headers.get("host"),
+        contentType: req.headers.get("content-type"),
+      };
       console.log(JSON.stringify(info));
     }
   }
@@ -464,6 +467,7 @@ export async function fetchHandler(req: Request): Promise<Response> {
 // HTTP Server
 const server = serve({
   hostname: host,
+  development: isDev,
   ...(port !== undefined ? { port } : {}),
   // MAIN ROUTE HANDLER - SEE PIPELINE COMMENT BELOW
   fetch: requestLogging,
@@ -487,6 +491,26 @@ Return response to client
 */
 
 console.log(`TinyToken Server running at http://${server.hostname}:${server.port}`);
+
+// Graceful single-flight shutdown on SIGTERM / SIGINT (skipped in test imports)
+if (!isTest) {
+  let shuttingDown = false;
+  const shutdown = async (signal: string): Promise<void> => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`Received ${signal}, stopping TinyToken server gracefully...`);
+    try {
+      await server.stop();
+    } catch (err) {
+      console.error("Error during server shutdown:", err);
+    } finally {
+      archiveManager.closeStateDb();
+      process.exit(0);
+    }
+  };
+  process.on("SIGTERM", () => void shutdown("SIGTERM"));
+  process.on("SIGINT", () => void shutdown("SIGINT"));
+}
 
 // Trigger initial index build immediately
 ensureInitialized().catch((err) => {
