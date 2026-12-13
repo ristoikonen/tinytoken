@@ -1,5 +1,13 @@
 [
   {
+    "id": "au_insects_10000",
+    "filename": "au_insects_10000.zip",
+    "path": "./data/archives/au_insects_10000.zip",
+    "size": 133732673,
+    "modified": "2026-12-13T04:43:56.263Z",
+    "sha256": "39ed677f4e5286df787d4c22c23b7884b93c7327cc82ae0accc95c268823de43"
+  },
+  {
     "id": "au_insects_2026-12-12_182147_50tok",
     "filename": "au_insects_2026-12-12_182147_50tok.zip",
     "path": "./data/archives/au_insects_2026-12-12_182147_50tok.zip",
