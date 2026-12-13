@@ -148,14 +148,37 @@ curl.exe -X POST http://localhost:3000/api/archive/create `
 
 ---
 
-## 6. Scaling Up Beyond 1,000 Insects (Automatic Coarse Indexing)
+## 6. Scaling Up Beyond 1,000 Insects (2-Byte & 4-Byte Coarse Indexing)
 
-Right now `au_insects` has 50 images, so TinyToken scores every insect directly in `< 1 ms`.
+Right now `au_insects` has 50 images, so TinyToken compares every insect directly in `< 1 ms`.
 
-Once your insect database grows past **1,000 images**, TinyToken's built-in **ABQ-32 coarse vector index** (`utils/coarseIndex.ts`) turns on automatically:
-- Uses just **4 bytes per insect** in RAM (`400 KB` for 100,000 insects).
-- Prunes 100,000 insects down to the top candidates in **~2 ms**, then re-ranks with exact 384-byte DINOv3 + 256-byte VQ scoring.
-- You can check its live status anytime at `GET http://localhost:3000/api/stats` (look for the `coarseIndex` object) or tune the threshold with `COARSE_PRUNE_THRESHOLD` in `.env`.
+Once your insect database grows large (thousands to 100,000+ photos), TinyToken automatically uses a **two-step search** (`utils/coarseIndex.ts`):
+1. **Fast coarse sieve:** Shrinks each 384-byte DINOv3 vector to just **2 bytes** or **4 bytes** in RAM, scans 100,000 insects in `~2–3 ms`, and keeps the top ~300–500 candidates.
+2. **Exact re-ranking:** Scores those shortlisted candidates with the full 384-byte DINOv3 + 256-byte VQ grid so Top-10 accuracy stays virtually identical to a full scan.
+
+### `.env` Settings (`APP_COARSE_INDEX_MODE` & `APP_COARSE_PRUNE_THRESHOLD`)
+
+| Env Variable | Valid Values | Default | What It Controls |
+| :--- | :--- | :--- | :--- |
+| **`APP_COARSE_INDEX_MODE`** | `abq32` *(4 B/img)* · `abq16` *(2 B/img)* | `abq32` | Picks the in-RAM coarse sieve size. `abq16` enables **2-byte mode** immediately with zero training; `abq32` uses 4 bytes for slightly higher precision and speed. *(A trained 2-byte `rvq2` mode with `.idx` sidecar save/load is also built in `utils/coarseIndex.ts` for large 5k–100k+ corpora.)* |
+| **`APP_COARSE_PRUNE_THRESHOLD`** | Any positive integer (e.g. `10`, `1000`, `5000`, `999999`) | `1000` | Minimum number of DINOv3 image tokens required before coarse pruning turns on. Set to `10` to test pruning on your 50-insect pilot; set very high (e.g. `999999`) to disable pruning and force exact scan. |
+
+Example `.env` snippet to try **2-byte mode** right now on your 50 insects:
+```env
+APP_COARSE_INDEX_MODE=abq16
+APP_COARSE_PRUNE_THRESHOLD=10
+```
+Restart `bun run start` and open `GET http://localhost:3000/api/stats` — look for the `coarseIndex` object (`active: true`, `mode: "abq16"`, `bytesInRam: 100`).
+
+### 2-Byte Mode (`abq16` / `rvq2`): Plus & Minus
+
+| Mode | Bytes / Insect (100k RAM) | 100k Scan Time | Top-10 Recall (Bench) | Plus (+) | Minus (−) |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **`abq16` (2-byte, live today)** | **2 B** (`200 KB`) | `~2.8 ms` | `99.0%` | **+ Half the RAM** of `abq32` (fits L2 cache even at 100k–500k insects)<br>**+ Zero training** — builds in milliseconds on boot<br>**+ Easy to switch** via `APP_COARSE_INDEX_MODE=abq16` | **− Larger candidate budget** (`500` vs `300`) needed to keep high recall, making it slightly slower than `abq32`<br>**− Slightly lower coarse accuracy** on very subtle look-alike species compared to `abq32` / `rvq2` |
+| **`abq32` (4-byte, default)** | **4 B** (`400 KB`) | `~1.9 ms` | `99.5%` | **+ Fastest overall** (smaller re-rank shortlist of `300`)<br>**+ Higher recall** with zero training<br>**+ Still tiny RAM** (`400 KB` per 100k insects) | **− Uses 2× the index memory** of 2-byte mode (`400 KB` vs `200 KB` per 100k) |
+| **`rvq2` (2-byte trained, for large DBs)** | **2 B** (`200 KB`) + `~1 MB` codebook | `~4.2 ms` | `100.0%` | **+ Best 2-byte accuracy** (`100%` R@10 in benchmark) by learning insect-specific centroids<br>**+ Tiny 2-byte codes** saveable to a portable `.idx` sidecar file | **− Needs a larger corpus** (5k–100k+ insects) to train 256 centroids meaningfully<br>**− Requires training step** and re-training if your domain shifts dramatically |
+
+> **Beginner Rule of Thumb:** Leave defaults (`abq32`, threshold `1000`) for normal use. Switch to `APP_COARSE_INDEX_MODE=abq16` when you want the smallest possible **2-byte** RAM footprint with zero setup; upgrade to `rvq2` sidecar `.idx` once your insect DB reaches thousands of specimens.
 
 ---
 

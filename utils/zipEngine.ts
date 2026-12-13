@@ -363,13 +363,13 @@ export class CompressedTokenSearchEngine {
     if (this.options?.coarsePruneThreshold !== undefined) {
       return Math.max(1, this.options.coarsePruneThreshold);
     }
-    const envVal = Number(Bun.env.COARSE_PRUNE_THRESHOLD);
+    const envVal = Number(Bun.env.APP_COARSE_PRUNE_THRESHOLD);
     return Number.isFinite(envVal) && envVal >= 1 ? envVal : DEFAULT_COARSE_PRUNE_THRESHOLD;
   }
 
   private getCoarseIndexMode(): "abq32" | "abq16" {
     if (this.options?.coarseIndexMode) return this.options.coarseIndexMode;
-    return Bun.env.COARSE_INDEX_MODE?.trim().toLowerCase() === "abq16" ? "abq16" : "abq32";
+    return Bun.env.APP_COARSE_INDEX_MODE?.trim().toLowerCase() === "abq16" ? "abq16" : "abq32";
   }
 
   public getCoarseIndexStats(): {

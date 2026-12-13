@@ -312,6 +312,29 @@ describe("Dense Coarse Vector Index (utils/coarseIndex.ts)", () => {
       const exactFiltered = exactEngine.searchSimilarVQ(queryId, stem, 10);
       const coarseFiltered = coarseEngine.searchSimilarVQ(queryId, stem, 10);
       expect(coarseFiltered.map((h) => h.id)).toEqual(exactFiltered.map((h) => h.id));
+
+      // Verify APP_COARSE_INDEX_MODE & APP_COARSE_PRUNE_THRESHOLD env vars are respected
+      const prevMode = Bun.env.APP_COARSE_INDEX_MODE;
+      const prevThresh = Bun.env.APP_COARSE_PRUNE_THRESHOLD;
+      try {
+        Bun.env.APP_COARSE_INDEX_MODE = "abq16";
+        Bun.env.APP_COARSE_PRUNE_THRESHOLD = "5";
+        const envEngine = new CompressedTokenSearchEngine("./data/tokens.zip", {
+          useZip: true,
+          dataDirPath: "./data",
+        });
+        await envEngine.buildIndex();
+        const envStats = envEngine.getCoarseIndexStats();
+        expect(envStats.active).toBe(true);
+        expect(envStats.mode).toBe("abq16");
+        expect(envStats.threshold).toBe(5);
+        expect(envStats.bytesInRam).toBe(dinoEntries.length * 2);
+      } finally {
+        if (prevMode === undefined) delete Bun.env.APP_COARSE_INDEX_MODE;
+        else Bun.env.APP_COARSE_INDEX_MODE = prevMode;
+        if (prevThresh === undefined) delete Bun.env.APP_COARSE_PRUNE_THRESHOLD;
+        else Bun.env.APP_COARSE_PRUNE_THRESHOLD = prevThresh;
+      }
     }
   });
 });
