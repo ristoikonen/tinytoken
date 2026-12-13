@@ -30,6 +30,15 @@ function resetArchiveViewState() {
   }
 }
 
+async function readJsonSafely(res) {
+  const raw = await res.text();
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return { success: false, error: `HTTP ${res.status}${raw ? `: ${raw.slice(0, 120)}` : ''}` };
+  }
+}
+
 const elGrid = document.getElementById('token-grid');
 const elSearch = document.getElementById('search-input');
 const elViewerImg = document.getElementById('viewer-img');
@@ -555,6 +564,7 @@ function updateViewerStage() {
       elViewerCanvas.style.display = 'none';
       elViewerImg.style.display = 'block';
       elViewerImg.onerror = () => {
+        logDebug(`[PREVIEW] Failed to load preview for ${currentTokenDetail?.id || 'token'} — showing 16×16 VQ fallback`, 'warn');
         elViewerImg.style.display = 'none';
         elViewerCanvas.style.display = 'block';
       };
@@ -966,13 +976,17 @@ async function triggerRebuild() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({})
     });
-    const rebuildRes = await res.json().catch(() => null);
-    if (rebuildRes?.success) {
+    const rebuildRes = await readJsonSafely(res);
+    if (res.ok && rebuildRes?.success) {
       logDebug(`[INDEX] Rebuilt ${rebuildRes.totalTokens} tokens from ${rebuildRes.imageDirectory || rebuildRes.sourceDirectory || createFolderPaths[0]} (${rebuildRes.buildElapsedMs}ms)`, 'success');
       resetArchiveViewState();
+      await loadStatsAndCodebook();
+      await runSearch();
+    } else {
+      const msg = rebuildRes?.error || `HTTP ${res.status}`;
+      logDebug(`[ERROR] Rebuild failed: ${msg}`, 'error');
+      alert(`Rebuild failed: ${msg}`);
     }
-    await loadStatsAndCodebook();
-    await runSearch();
   } finally {
     btn.textContent = prevText;
     btn.disabled = false;
@@ -1054,7 +1068,7 @@ document.getElementById('btn-submit-create-archive')?.addEventListener('click', 
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ folders, archiveName }),
-    }).then(r => r.json());
+    }).then(readJsonSafely);
 
     if (res.success) {
       logDebug(
@@ -1094,7 +1108,7 @@ document.getElementById('btn-create-from-view')?.addEventListener('click', async
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ tokenIds, archiveName }),
-    }).then(r => r.json());
+    }).then(readJsonSafely);
 
     if (res.success) {
       logDebug(
@@ -1213,8 +1227,8 @@ document.getElementById('archive-file-input')?.addEventListener('change', async 
       headers: { 'Content-Type': 'application/zip' },
       body: file,
     });
-    const data = await res.json();
-    if (data.success) {
+    const data = await readJsonSafely(res);
+    if (res.ok && data.success) {
       alert(`✓ Ingested Archive Generation ${data.generation} (${data.totalTokens} tokens).\nAll ${data.activeRecipesCount || 0} object recipes and visual traits preserved!`);
       resetArchiveViewState();
       await loadStatsAndCodebook();

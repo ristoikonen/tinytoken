@@ -764,6 +764,44 @@ export class ArchiveManager {
   }
 
   /**
+   * Synchronizes ArchiveManager's active generation pointer with the freshly rebuilt `activeZipPath`
+   * after `/api/archive/create` or `/api/index/rebuild`, preventing split-brain with earlier swaps.
+   */
+  public async syncFromActiveZip(): Promise<void> {
+    const activeFile = Bun.file(this.activeZipPath);
+    if (!(await activeFile.exists()) || activeFile.size < 22) return;
+
+    const bytes = new Uint8Array(await activeFile.arrayBuffer());
+    const crc32Hex = (Bun.hash.crc32(bytes) >>> 0).toString(16).padStart(8, "0").toUpperCase();
+    const swappedAt = new Date().toISOString();
+    const nextGenNumber = this.generation + 1;
+
+    const prevSnapshot = this.currentGeneration;
+    this.pendingLegacySync = null;
+    this.generation = nextGenNumber;
+    this.lastSwappedAt = swappedAt;
+    this.activeCrc32Hex = crc32Hex;
+    this.currentGeneration = {
+      generation: nextGenNumber,
+      zipPath: this.activeZipPath,
+      crc32Hex,
+      swappedAt,
+      searchEngine: this.searchEngine,
+      activeReaders: 0,
+      retired: false,
+      ownsFile: false,
+    };
+    this.persistGenerationPointer({
+      generation: nextGenNumber,
+      zipPath: this.activeZipPath,
+      crc32Hex,
+      swappedAt,
+    });
+    prevSnapshot.retired = true;
+    this.cleanupRetiredGeneration(prevSnapshot);
+  }
+
+  /**
    * Freezes current active archive into APP_ARCHIVE_DIR:
    * 1. Validates active archive structurally.
    * 2. Names file using timestamp + token count: `tokens_YYYY-MM-DD_HHmmss_<N>tok.zip`.

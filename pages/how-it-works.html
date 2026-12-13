@@ -249,6 +249,81 @@
       height: 24px;
     }
 
+    /* Stack Summary Table (marketing style matching eval-card palette) */
+    .stack-matrix-wrap {
+      margin-top: 56px;
+      background: #ffffff;
+      border: 1px solid var(--border-subtle);
+      border-radius: 14px;
+      overflow-x: auto;
+      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.02);
+    }
+
+    .stack-matrix {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 14.5px;
+    }
+
+    .stack-matrix th {
+      text-align: left;
+      font-family: var(--font-display);
+      font-size: 15px;
+      font-weight: 800;
+      letter-spacing: -0.2px;
+      color: var(--glow-purple);
+      background: var(--glow-purple-light);
+      padding: 18px 24px;
+      border-bottom: 1px solid var(--border-subtle);
+    }
+
+    .stack-matrix td {
+      padding: 18px 24px;
+      border-bottom: 1px solid var(--border-subtle);
+      color: var(--text-body);
+      vertical-align: middle;
+      line-height: 1.55;
+    }
+
+    .stack-matrix tbody tr:hover {
+      background: var(--bg-surface);
+    }
+
+    .stack-matrix tr:last-child td {
+      border-bottom: none;
+    }
+
+    .stack-matrix .dim-layer {
+      font-size: 15px;
+      font-weight: 800;
+      letter-spacing: -0.2px;
+      white-space: nowrap;
+    }
+
+    .stack-matrix .dim-layer.amber {
+      color: var(--glow-amber);
+    }
+
+    .stack-matrix .dim-layer.purple {
+      color: var(--glow-purple);
+    }
+
+    .stack-matrix .dim-layer.cyan {
+      color: var(--glow-cyan);
+    }
+
+    .stack-matrix .dim-layer.blue {
+      color: #3b82f6;
+    }
+
+    .stack-matrix .dim-spec {
+      font-family: var(--font-mono);
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--text-headline);
+      white-space: nowrap;
+    }
+
     /* ==========================================================================
        SECTION: "TINY IS TINY!" (EVALS OUTCOMES REPLACEMENT)
        ========================================================================== */
@@ -636,7 +711,7 @@
     <!-- ====================================================================
          SECTION: "TINY IS TINY!" 
          ==================================================================== -->
-    <section class="evals-section">
+    <section class="evals-section" id="how-it-works">
       <div class="container">
         <div class="evals-header">
 
@@ -721,21 +796,39 @@
 
         </div>
 
-        <!-- Comparative Proof Banner -->
-        <div class="compare-proof-box">
-          <div class="proof-item">
-            <span class="lbl">Raw 12-Page Document</span>
-            <span class="val">215,590 Bytes</span>
-            <span style="font-size: 13px; color: var(--text-muted);">application/pdf &middot; 892&times;1261 px</span>
-          </div>
-
-          <div class="proof-divider">&rarr; 93.1% REDUCTION &rarr;</div>
-
-          <div class="proof-item" style="text-align: right;">
-            <span class="lbl">TinyToken Binary Container</span>
-            <span class="val" style="color: var(--glow-emerald);">14,827 Bytes</span>
-            <span style="font-size: 13px; color: var(--text-muted);">&lt; 25 KB Cap &middot; Full OCR + DINOv3</span>
-          </div>
+        <!-- Plain-English Token Stack Table -->
+        <div class="stack-matrix-wrap">
+          <table class="stack-matrix">
+            <thead>
+              <tr>
+                <th>Layer</th>
+                <th>Content and Size</th>
+                <th>Capability Details</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td class="dim-layer amber">Visual Fingerprint</td>
+                <td class="dim-spec">DINOv3 &middot; 384 bytes</td>
+                <td>Used to find visually similar photos even in different lighting or camera angles.</td>
+              </tr>
+              <tr>
+                <td class="dim-layer purple">Spatial Color Map</td>
+                <td class="dim-spec">16&times;16 color grid &middot; 256 bytes</td>
+                <td>Used to compare color layouts in microseconds and show instant thumbnails.</td>
+              </tr>
+              <tr>
+                <td class="dim-layer cyan">Tiny Preview Image</td>
+                <td class="dim-spec">WebP / AVIF &middot; up to 16 KB</td>
+                <td>Used to browse clear photo previews offline without needing the original folder.</td>
+              </tr>
+              <tr>
+                <td class="dim-layer blue">Metadata &amp; Crypto Signature</td>
+                <td class="dim-spec">Ed25519 + SHA-256 &middot; 256 bytes</td>
+                <td>Used to prove every token is authentic, detect tampering, and heal damaged bytes.</td>
+              </tr>
+            </tbody>
+          </table>
         </div>
 
       </div>

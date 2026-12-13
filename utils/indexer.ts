@@ -863,6 +863,8 @@ export class Win11TokenPipeline {
         if (cleaned.length > 0) {
           this.config.folders = cleaned;
           this.config.sourceDirectory = cleaned[0]!;
+        } else {
+          this.config.folders = undefined;
         }
       } else {
         this.config.folders = undefined;
@@ -875,6 +877,9 @@ export class Win11TokenPipeline {
             .replace(/\\/g, "/");
         }
       }
+    } else {
+      // Explicit default rebuild: never retain stale folders from an earlier Create Archive call
+      this.config.folders = undefined;
     }
 
     const benchmark = new PipelineBenchmark();

@@ -81,6 +81,24 @@
     "sha256": "e528c61fbb30c98b65e61a3ed2e59fec1f34e7d9e1d3505e315b41403f8ec94d"
   },
   {
+    "id": "CanberraFire_2026-12-13_010601_2tok",
+    "filename": "CanberraFire_2026-12-13_010601_2tok.zip",
+    "path": "./data/archives/CanberraFire_2026-12-13_010601_2tok.zip",
+    "size": 7003,
+    "modified": "2026-12-13T01:06:01.826Z",
+    "label": "CanberraFire",
+    "sha256": "f303593200aa97dccc8bdd548cb57966b8212b874b2244048b372078404d6c70"
+  },
+  {
+    "id": "CanberraFire_2026-12-13_010634_2tok",
+    "filename": "CanberraFire_2026-12-13_010634_2tok.zip",
+    "path": "./data/archives/CanberraFire_2026-12-13_010634_2tok.zip",
+    "size": 7003,
+    "modified": "2026-12-13T01:06:34.656Z",
+    "label": "CanberraFire",
+    "sha256": "25d454953e1e1aa064562c4ee8f9281374c0d329810aaa4d020f93d0cc79dc81"
+  },
+  {
     "id": "tokens_2026-11-16_110434_83tok",
     "filename": "tokens_2026-11-16_110434_83tok.zip",
     "path": "./data/archives/tokens_2026-11-16_110434_83tok.zip",

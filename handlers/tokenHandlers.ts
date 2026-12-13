@@ -633,6 +633,9 @@ export class TokenApiHandlers {
       if (this.invertedIndex) {
         await this.invertedIndex.syncTokens(this.engine.getAllEntries());
       }
+      if (this.archiveManager) {
+        await this.archiveManager.syncFromActiveZip();
+      }
 
       try {
         const stampPath = `${this.engine.getDataDirPath ? this.engine.getDataDirPath() : "./data"}/.indexed_dir`;
@@ -801,6 +804,9 @@ export class TokenApiHandlers {
         if (this.invertedIndex) {
           await this.invertedIndex.syncTokens(this.engine.getAllEntries());
         }
+        if (this.archiveManager) {
+          await this.archiveManager.syncFromActiveZip();
+        }
 
         const { archiveName, frozenArchiveId } = await postProcessArchive();
         const buildElapsedMs = Math.round(performance.now() - t0);
@@ -822,6 +828,9 @@ export class TokenApiHandlers {
       await this.engine.buildIndex();
       if (this.invertedIndex) {
         await this.invertedIndex.syncTokens(this.engine.getAllEntries());
+      }
+      if (this.archiveManager) {
+        await this.archiveManager.syncFromActiveZip();
       }
 
       try {

@@ -403,7 +403,7 @@ export function htmlResponse(
 export function assetResponse(
   body: ResponseBody,
   contentType: string,
-  cacheControl = "public, max-age=3600",
+  cacheControl = "no-cache",
 ): Response {
   const res = new Response(body, {
     status: 200,
@@ -427,6 +427,7 @@ export function jsonResponse<T>(
 ): Response {
   const headers: Record<string, string> = {
     "Content-Type": "application/json; charset=utf-8",
+    "Cache-Control": "no-store",
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",
     "X-Frame-Options": "DENY",
