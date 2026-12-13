@@ -146,6 +146,16 @@ curl.exe -X POST http://localhost:3000/api/archive/create `
   -d '{"collectionIds":["au-insects"],"archiveName":"au_insects"}'
 ```
 
+### 6. Configuring Extra Collections on Oracle VM (Linux)
+`data/collections.json` is excluded in `.gitignore` so Windows paths don't overwrite Linux paths on deploy. Built-in `default-images` (`APP_IMAGE_DIR`) and `default-documents` (`APP_DOCUMENT_DIR`) always work automatically.
+
+To add extra collections on Oracle, either:
+- Set it in Oracle's `.env` (easiest, zero extra files):
+  ```env
+  TINYTOKEN_COLLECTIONS=au-insects-10000=/home/ubuntu/au_insects_10000
+  ```
+- Or create an Oracle-local `data/collections.json` on the VM with Linux paths (`git` will never overwrite it on `git pull`).
+
 ---
 
 ## 6. Scaling Up Beyond 1,000 Insects (2-Byte & 4-Byte Coarse Indexing)

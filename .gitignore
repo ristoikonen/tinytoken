@@ -45,7 +45,10 @@ secrets/
 *.pem
 *.key
 
-# Ephemeral runtime generation state & SQLite WAL pointers
+# Ephemeral runtime generation state, binary coarse indexes & machine-local collections
 data/generations/
 data/archive_state.sqlite*
+*.idx
+data/collections.json
+prof.ps1
 
