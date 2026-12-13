@@ -310,3 +310,202 @@ export class PipelineBenchmark {
   }
 }
 
+export interface StageMetric {
+  stage: string;
+  items: number;
+  wallMs: number;
+  cpuUserMs: number;
+  cpuSystemMs: number;
+  rssDeltaMB: number;
+  outputBytes: number;
+}
+
+export interface CoarseModeBenchRow {
+  mode: string;
+  bytesPerVec: number;
+  indexBytes: number;
+  buildMs: number;
+  queryAvgMs: number;
+  recallAt10Pct: number;
+}
+
+export interface MarkdownReportOptions {
+  title?: string;
+  sourceDir?: string;
+  archivePath?: string;
+  pipelineReport?: PipelineBenchmarkReport;
+  coarseRows?: CoarseModeBenchRow[];
+  projectionTarget?: number;
+}
+
+/**
+ * Bun-native stage profiler & Markdown capacity report generator.
+ * Uses `Bun.gc(true)`, `Bun.nanoseconds()`, `process.cpuUsage()`, `process.memoryUsage().rss`,
+ * and `Bun.write()` to measure wall/CPU/RAM/disk per stage and project to 10M scale & Oracle VM limits.
+ */
+export class TinytokenMdProfiler {
+  private metrics: StageMetric[] = [];
+  private readonly runDate = new Date().toISOString();
+
+  public getMetrics(): readonly StageMetric[] {
+    return this.metrics;
+  }
+
+  public measure<T>(
+    stage: string,
+    items: number,
+    outputBytes: number | ((result: T) => number),
+    fn: () => T,
+  ): T {
+    Bun.gc(true);
+    const memBefore = process.memoryUsage().rss;
+    const cpuBefore = process.cpuUsage();
+    const startNs = Bun.nanoseconds();
+
+    const result = fn();
+
+    const wallMs = Math.max(0.001, (Bun.nanoseconds() - startNs) / 1_000_000);
+    const cpuDelta = process.cpuUsage(cpuBefore);
+    const memAfter = process.memoryUsage().rss;
+    const resolvedBytes = typeof outputBytes === "function" ? outputBytes(result) : outputBytes;
+
+    this.metrics.push({
+      stage,
+      items,
+      wallMs: Number(wallMs.toFixed(2)),
+      cpuUserMs: Number((cpuDelta.user / 1000).toFixed(2)),
+      cpuSystemMs: Number((cpuDelta.system / 1000).toFixed(2)),
+      rssDeltaMB: Number((Math.max(0, memAfter - memBefore) / 1024 / 1024).toFixed(2)),
+      outputBytes: Math.max(0, resolvedBytes),
+    });
+
+    return result;
+  }
+
+  public async measureAsync<T>(
+    stage: string,
+    items: number | ((result: T) => number),
+    outputBytes: number | ((result: T) => number),
+    fn: () => Promise<T>,
+  ): Promise<T> {
+    Bun.gc(true);
+    const memBefore = process.memoryUsage().rss;
+    const cpuBefore = process.cpuUsage();
+    const startNs = Bun.nanoseconds();
+
+    const result = await fn();
+
+    const wallMs = Math.max(0.001, (Bun.nanoseconds() - startNs) / 1_000_000);
+    const cpuDelta = process.cpuUsage(cpuBefore);
+    const memAfter = process.memoryUsage().rss;
+    const resolvedItems = typeof items === "function" ? items(result) : items;
+    const resolvedBytes = typeof outputBytes === "function" ? outputBytes(result) : outputBytes;
+
+    this.metrics.push({
+      stage,
+      items: Math.max(0, resolvedItems),
+      wallMs: Number(wallMs.toFixed(2)),
+      cpuUserMs: Number((cpuDelta.user / 1000).toFixed(2)),
+      cpuSystemMs: Number((cpuDelta.system / 1000).toFixed(2)),
+      rssDeltaMB: Number((Math.max(0, memAfter - memBefore) / 1024 / 1024).toFixed(2)),
+      outputBytes: Math.max(0, resolvedBytes),
+    });
+
+    return result;
+  }
+
+  public formatMarkdown(options: MarkdownReportOptions = {}): string {
+    const target = options.projectionTarget ?? 10_000_000;
+    const targetLabel = target === 10_000_000 ? "10M" : target.toLocaleString();
+    const cpuCount = Math.max(1, navigator.hardwareConcurrency || 1);
+    const hostInfo = `${process.platform} ${process.arch} | ${cpuCount} vCPUs`;
+
+    const rows = this.metrics.map((m) => {
+      const safeItems = Math.max(1, m.items);
+      const itemsPerSec = m.wallMs > 0 ? Math.round((m.items / m.wallMs) * 1000) : 0;
+      const bytesPerItem = m.items > 0 ? Math.round(m.outputBytes / m.items) : 0;
+      const ramPerItemBytes = (m.rssDeltaMB * 1024 * 1024) / safeItems;
+
+      const projTimeMin = (((m.wallMs / safeItems) * target) / 1000 / 60).toFixed(1);
+      const projRamGB = ((ramPerItemBytes * target) / 1024 ** 3).toFixed(2);
+      const projDiskGB = ((bytesPerItem * target) / 1024 ** 3).toFixed(2);
+      const sysPct = m.wallMs > 0 ? Math.round((m.cpuSystemMs / m.wallMs) * 100) : 0;
+
+      return `| ${m.stage} | ${m.items.toLocaleString()} | ${m.wallMs} ms | ${m.cpuUserMs} / ${m.cpuSystemMs} ms (${sysPct}% sys) | ${itemsPerSec.toLocaleString()}/s | ${m.rssDeltaMB} MB | ${bytesPerItem.toLocaleString()} B | **${projTimeMin} min** | **${projRamGB} GB** | **${projDiskGB} GB** |`;
+    });
+
+    const sections: string[] = [
+      `# ${options.title ?? "TinyToken Indexing Capacity Report"}`,
+      `- **Timestamp:** ${this.runDate}`,
+      `- **Environment:** ${hostInfo} (Bun ${Bun.version})`,
+    ];
+    if (options.sourceDir) sections.push(`- **Dataset:** \`${options.sourceDir}\``);
+    if (options.archivePath) sections.push(`- **Archive:** \`${options.archivePath}\``);
+
+    sections.push(
+      ``,
+      `## Stage Breakdown & ${targetLabel} Scale Projections`,
+      `| Stage | Batch | Wall Time | CPU (User / Sys) | Throughput | RAM Delta | Output/Item | Est. ${targetLabel} Time | Est. ${targetLabel} RAM | Est. ${targetLabel} Disk |`,
+      `| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |`,
+      ...rows,
+    );
+
+    if (options.pipelineReport) {
+      const p = options.pipelineReport;
+      const ratio = p.archiveSizeBytes > 0 ? (p.totalFileBytes / p.archiveSizeBytes).toFixed(1) : "0.0";
+      sections.push(
+        ``,
+        `## 8-Stage Tokenization Pipeline Telemetry`,
+        `- **Compression:** ${(p.totalFileBytes / (1024 * 1024)).toFixed(1)} MB raw → ${(p.archiveSizeBytes / (1024 * 1024)).toFixed(2)} MB archive (**${ratio}×** smaller, ${p.summary.totalTokens.toLocaleString()} tokens @ ${p.summary.tokensPerSecond} tok/s)`,
+        `- **End-to-End Token Latency:** min \`${p.latency.minMs} ms\` · avg \`${p.latency.avgMs} ms\` · p50 \`${p.latency.p50Ms} ms\` · p95 \`${p.latency.p95Ms} ms\` · p99 \`${p.latency.p99Ms} ms\` · max \`${p.latency.maxMs} ms\``,
+        `- **Primary Bottleneck:** ${p.summary.primaryBottleneck}`,
+        ``,
+        `| Internal Stage | Rate / Per-Item | Total Stage Time |`,
+        `| :--- | ---: | ---: |`,
+        `| File Read | ${p.fileReadingMbSec} MB/s | ${p.fileReadingTotalMs.toFixed(1)} ms |`,
+        `| Sharp Decode + WebP | ${p.sharpMsPerImage} ms/img | ${p.sharpTotalMs.toFixed(1)} ms |`,
+        `| DINOv3 ViT-S/16 | ${p.dinoMsPerImage} ms/img | ${p.dinoTotalMs.toFixed(1)} ms |`,
+        `| 16×16 VQ Codebook | ${p.vqMsPerImage} ms/img | ${p.vqTotalMs.toFixed(1)} ms |`,
+        `| Binary Encode + RS + Ed25519 | ${p.binaryEncodingMsPerToken} ms/tok | ${p.binaryEncodingTotalMs.toFixed(1)} ms |`,
+        `| Binary Decode | ${p.binaryDecodingMsPerToken} ms/tok | ${p.binaryDecodingTotalMs.toFixed(1)} ms |`,
+        `| Signature Verify | ${p.sigVerifyMsPerToken} ms/tok | ${p.sigVerifyTotalMs.toFixed(1)} ms |`,
+        `| ZIP Archive Write | ${p.archiveWritingMbSec} MB/s | ${p.archiveWritingTotalMs.toFixed(1)} ms |`,
+      );
+    }
+
+    if (options.coarseRows && options.coarseRows.length > 0) {
+      sections.push(
+        ``,
+        `## Normalized Coarse Index Comparison (Real Dataset Embeddings)`,
+        `| Mode | Bytes/Vec | Index RAM | Build Time | Avg Query | Real Recall@10 |`,
+        `| :--- | ---: | ---: | ---: | ---: | ---: |`,
+        ...options.coarseRows.map(
+          (r) =>
+            `| \`${r.mode}\` | ${r.bytesPerVec} B | ${(r.indexBytes / 1024).toFixed(1)} KB | ${r.buildMs.toFixed(2)} ms | ${r.queryAvgMs.toFixed(3)} ms | **${r.recallAt10Pct.toFixed(1)}%** |`,
+        ),
+      );
+    }
+
+    const highSys = this.metrics.filter((m) => m.wallMs > 0 && m.cpuSystemMs / m.wallMs > 0.3);
+    sections.push(
+      ``,
+      `## Oracle VM Sizing Checkpoints (OCI Free ARM: 4 OCPUs / 24 GB RAM)`,
+      `- **RAM Limit:** Keep **Est. ${targetLabel} RAM** under **20 GB** (out of 24 GB max) to avoid OOM kills during index reloads & SQLite sync.`,
+      `- **CPU Scaling:** Divide single-threaded **Est. ${targetLabel} Time** by **4** when parallelizing across 4 OCPUs (already parallelized by \`APP_WORKER_COUNT\` during tokenization).`,
+      `- **I/O Bottleneck Check:** ${highSys.length > 0 ? `⚠️ High kernel/sys time (>30%) in: ${highSys.map((m) => `\`${m.stage}\``).join(", ")} — batch disk writes or raise chunk sizes.` : "✅ All stages stayed under 30% CPU Sys time (compute-bound, not I/O-bound)."}`,
+      ``,
+    );
+
+    return sections.join("\n");
+  }
+
+  public async saveMarkdownReport(
+    filePath = "tinytoken-perf-report.md",
+    options: MarkdownReportOptions = {},
+  ): Promise<string> {
+    const md = this.formatMarkdown(options);
+    await Bun.write(filePath, md);
+    return md;
+  }
+}
+

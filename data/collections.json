@@ -4,5 +4,11 @@
     "label": "Australian Insects (au_insects)",
     "kind": "images",
     "rootPath": "C:/Users/risto/Videos/au_insects"
+  },
+  {
+    "id": "au-insects-10000",
+    "label": "Australian Insects 10k (au_insects_10000)",
+    "kind": "images",
+    "rootPath": "C:/Users/risto/Videos/au_insects_10000"
   }
 ]

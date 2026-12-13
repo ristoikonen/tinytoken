@@ -337,4 +337,36 @@ describe("Dense Coarse Vector Index (utils/coarseIndex.ts)", () => {
       }
     }
   });
+
+  test("TinytokenMdProfiler measures sync/async stages and saves 10M-scale Markdown report", async () => {
+    const { TinytokenMdProfiler } = await import("../utils/benchmark");
+    const profiler = new TinytokenMdProfiler();
+
+    const arr = profiler.measure("VQ Pack", 1000, (u) => u.byteLength, () => new Uint8Array(1000 * 2));
+    expect(arr.byteLength).toBe(2000);
+
+    await profiler.measureAsync("Async Index", 1000, 4000, async () => {
+      await Bun.sleep(1);
+      return true;
+    });
+
+    const outPath = "./data/.test_perf_report.md";
+    const md = await profiler.saveMarkdownReport(outPath, {
+      title: "Unit Test Capacity Report",
+      sourceDir: "C:/Users/risto/Videos/au_insects_10000",
+    });
+
+    try {
+      expect(md).toContain("# Unit Test Capacity Report");
+      expect(md).toContain("Est. 10M Time");
+      expect(md).toContain("Oracle VM Sizing Checkpoints");
+      expect(md).toContain("| VQ Pack | 1,000 |");
+      expect(md).toContain("| Async Index | 1,000 |");
+      expect(md).not.toContain("NaN");
+      expect(md).not.toContain("Infinity");
+      expect(await Bun.file(outPath).exists()).toBe(true);
+    } finally {
+      await Bun.file(outPath).delete().catch(() => {});
+    }
+  });
 });

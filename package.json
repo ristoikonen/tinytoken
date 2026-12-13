@@ -16,6 +16,7 @@
     "stream": "bun run ./streamRunner.ts",
     "s3": "bun run ./S3Runner.ts",
     "cli": "bun run cli.ts",
+    "profile:insects": "bun run ./scripts/profileInsects.ts",
     "build:windows": "bun build --compile --target=bun-windows-x64 ./server.ts --outfile ./tinytoken.exe"
   },
   "devDependencies": {
