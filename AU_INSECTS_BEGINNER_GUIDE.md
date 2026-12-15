@@ -1,6 +1,7 @@
-# Beginner Guide: Tokenizing & Searching `au_insects` with TinyToken
+# Beginner Guide: Tokenizing & Searching Images with TinyToken
+### Using existing TinyToken index of images collection: au_insects
 
-This guide walks you step by step through turning a folder of insect photos (`C:\Users\risto\Videos\au_insects`) into a portable, cryptographically signed **TinyToken** archive (`.zip`), inspecting it, and searching it visually in the browser.
+This guide walks you step by step through turning a folder of  photos, using insects as interest group, into a portable, cryptographically signed **TinyToken** zip -archive, inspecting it, and searching it visually in the browser.
 
 ---
 
