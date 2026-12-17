@@ -141,6 +141,29 @@ export class Win11TokenPipeline {
     }
   }
 
+  private async readAndHashSourceFile(
+    fullPath: string,
+    benchmark?: PipelineBenchmark,
+  ): Promise<{ sourceHash: string; rawBytes?: Uint8Array }> {
+    const file = Bun.file(fullPath);
+    if (!(await file.exists())) {
+      throw new Error(`Source file not found while hashing: ${fullPath}`);
+    }
+
+    const maxFileMb = Number(Bun.env.APP_MAX_FILE_SIZE) || 10;
+    const maxFileSizeBytes = maxFileMb * 1024 * 1024;
+    if (file.size <= maxFileSizeBytes) {
+      const startNs = Bun.nanoseconds();
+      const rawBytes = new Uint8Array(await file.arrayBuffer());
+      benchmark?.recordFileRead(rawBytes.byteLength, Bun.nanoseconds() - startNs);
+      const sourceHash = new Bun.CryptoHasher("sha256").update(rawBytes).digest("hex");
+      return { sourceHash, rawBytes };
+    }
+
+    // Oversized file: stream-hash without loading into RAM
+    return { sourceHash: await this.hashSourceFile(fullPath, benchmark) };
+  }
+
   private async hashSourceFile(
     fullPath: string,
     benchmark?: PipelineBenchmark,
@@ -467,10 +490,11 @@ export class Win11TokenPipeline {
     fullPath: string,
     tokenCounter: number,
     benchmark?: PipelineBenchmark,
+    preloadedBytes?: Uint8Array,
   ): Promise<ArchiveTokenItem | null> {
     const tRead0 = Bun.nanoseconds();
     const bunFile = Bun.file(fullPath);
-    if (!(await bunFile.exists())) return null;
+    if (!preloadedBytes && !(await bunFile.exists())) return null;
 
     const filename = getBasename(fullPath, "asset.bin");
     const dotIdx = filename.lastIndexOf(".");
@@ -479,7 +503,7 @@ export class Win11TokenPipeline {
 
     const maxFileMb = Number(Bun.env.APP_MAX_FILE_SIZE) || 10;
     const maxFileSizeBytes = maxFileMb * 1024 * 1024;
-    const fileSize = bunFile.size;
+    const fileSize = preloadedBytes ? preloadedBytes.byteLength : bunFile.size;
 
     if (fileSize > maxFileSizeBytes) {
       return this.createOversizedFileToken(
@@ -493,10 +517,15 @@ export class Win11TokenPipeline {
       );
     }
 
-    const rawBytes = new Uint8Array(await bunFile.arrayBuffer());
-    const readNs = Bun.nanoseconds() - tRead0;
-    if (benchmark) {
-      benchmark.recordFileRead(rawBytes.length, readNs);
+    let rawBytes: Uint8Array;
+    if (preloadedBytes) {
+      rawBytes = preloadedBytes;
+    } else {
+      rawBytes = new Uint8Array(await bunFile.arrayBuffer());
+      const readNs = Bun.nanoseconds() - tRead0;
+      if (benchmark) {
+        benchmark.recordFileRead(rawBytes.length, readNs);
+      }
     }
 
     return this.tokenizeBuffer(rawBytes, filename, tokenCounter, {
@@ -517,10 +546,11 @@ export class Win11TokenPipeline {
     fullPath: string,
     startTokenCounter: number,
     benchmark?: PipelineBenchmark,
+    preloadedBytes?: Uint8Array,
   ): Promise<ArchiveTokenItem[]> {
     const tRead0 = Bun.nanoseconds();
     const bunFile = Bun.file(fullPath);
-    if (!(await bunFile.exists())) return [];
+    if (!preloadedBytes && !(await bunFile.exists())) return [];
 
     const filename = getBasename(fullPath, "document.pdf");
     const dotIdx = filename.lastIndexOf(".");
@@ -531,7 +561,7 @@ export class Win11TokenPipeline {
     // Requirement 4 & 5: Validate file size against APP_MAX_FILE_SIZE
     const maxFileMb = Number(Bun.env.APP_MAX_FILE_SIZE) || 10;
     const maxFileSizeBytes = maxFileMb * 1024 * 1024;
-    const fileSize = bunFile.size;
+    const fileSize = preloadedBytes ? preloadedBytes.byteLength : bunFile.size;
 
     if (fileSize > maxFileSizeBytes) {
       return [
@@ -547,10 +577,15 @@ export class Win11TokenPipeline {
       ];
     }
 
-    const rawBytes = new Uint8Array(await bunFile.arrayBuffer());
-    const readNs = Bun.nanoseconds() - tRead0;
-    if (benchmark) {
-      benchmark.recordFileRead(rawBytes.length, readNs);
+    let rawBytes: Uint8Array;
+    if (preloadedBytes) {
+      rawBytes = preloadedBytes;
+    } else {
+      rawBytes = new Uint8Array(await bunFile.arrayBuffer());
+      const readNs = Bun.nanoseconds() - tRead0;
+      if (benchmark) {
+        benchmark.recordFileRead(rawBytes.length, readNs);
+      }
     }
     const processor = getDocumentProcessor(ext);
 
@@ -1117,17 +1152,18 @@ export class Win11TokenPipeline {
           const idx = pathIndex++;
           const fullPath = imagePaths[idx]!;
           try {
-            const sourceHash = await this.hashSourceFile(fullPath, benchmark);
+            const { sourceHash, rawBytes } = await this.readAndHashSourceFile(fullPath, benchmark);
             const cachedItems = await tryReuse(fullPath, false, sourceHash);
             let item: ArchiveTokenItem | null;
             if (cachedItems) {
               item = cachedItems[0] ?? null;
             } else {
-              // generate token - image
+              // generate token - image (reuses single-read buffer, zero second disk read)
               item = await this.tokenizeImageFile(
                 fullPath,
                 nextTokenCounter++,
                 benchmark,
+                rawBytes,
               );
               if (item) item.meta.sourceHash = sourceHash;
             }
@@ -1144,11 +1180,11 @@ export class Win11TokenPipeline {
 
       for (const fullPath of documentPaths) {
         try {
-          const sourceHash = await this.hashSourceFile(fullPath, benchmark);
+          const { sourceHash, rawBytes } = await this.readAndHashSourceFile(fullPath, benchmark);
           const cachedItems = await tryReuse(fullPath, true, sourceHash);
-          // generate token - document
+          // generate token - document (reuses single-read buffer, zero second disk read)
           const items =
-            cachedItems ?? (await this.tokenizeDocumentFile(fullPath, nextTokenCounter, benchmark));
+            cachedItems ?? (await this.tokenizeDocumentFile(fullPath, nextTokenCounter, benchmark, rawBytes));
           for (const item of items) {
             if (!cachedItems) item.meta.sourceHash = sourceHash;
             await persistTokenItem(item);

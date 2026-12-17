@@ -327,8 +327,33 @@ describe("Dense Coarse Vector Index (utils/coarseIndex.ts)", () => {
         const envStats = envEngine.getCoarseIndexStats();
         expect(envStats.active).toBe(true);
         expect(envStats.mode).toBe("abq16");
+        expect(envStats.source).toBe("memory");
         expect(envStats.threshold).toBe(5);
         expect(envStats.bytesInRam).toBe(dinoEntries.length * 2);
+
+        // Verify explicit `.rvq2.idx` sidecar auto-loading on CompressedTokenSearchEngine
+        const sidecarPath = "./data/.test_tokens_sidecar.rvq2.idx";
+        const unitSlab = new Float32Array(dinoEntries.length * 384);
+        for (let i = 0; i < dinoEntries.length; i++) {
+          toUnitFloat32(dinoEntries[i]!.dinoEmbedding!, unitSlab.subarray(i * 384, (i + 1) * 384));
+        }
+        const sidecarIdx = buildAbqIndex(unitSlab, dinoEntries.length, 384, "abq16");
+        await saveCoarseIndex(sidecarPath, sidecarIdx);
+        try {
+          const sidecarEngine = new CompressedTokenSearchEngine("./data/tokens.zip", {
+            useZip: true,
+            dataDirPath: "./data",
+            coarsePruneThreshold: 5,
+            coarseSidecarPath: sidecarPath,
+          });
+          await sidecarEngine.buildIndex();
+          const scStats = sidecarEngine.getCoarseIndexStats();
+          expect(scStats.active).toBe(true);
+          expect(scStats.source).toBe("sidecar");
+          expect(scStats.indexedCount).toBe(dinoEntries.length);
+        } finally {
+          await Bun.file(sidecarPath).delete().catch(() => {});
+        }
       } finally {
         if (prevMode === undefined) delete Bun.env.APP_COARSE_INDEX_MODE;
         else Bun.env.APP_COARSE_INDEX_MODE = prevMode;

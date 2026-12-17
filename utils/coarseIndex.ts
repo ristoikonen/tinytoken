@@ -271,12 +271,34 @@ function trainKMeans256(
       for (let d = 0; d < dim; d++) sums[sOff + d] = sums[sOff + d]! + data[vOff + d]!;
     }
 
+    const minClusterCount = Math.max(1, Math.floor(count / (K * 10)));
+    let maxClusterIdx = 0;
+    let maxClusterCnt = counts[0]!;
+    for (let k = 1; k < K; k++) {
+      if (counts[k]! > maxClusterCnt) {
+        maxClusterCnt = counts[k]!;
+        maxClusterIdx = k;
+      }
+    }
+
     for (let k = 0; k < K; k++) {
       const cnt = counts[k]!;
       const off = k * dim;
-      if (cnt === 0) {
-        const refill = Math.floor(rng() * count);
-        centroids.set(data.subarray(refill * dim, (refill + 1) * dim), off);
+      if (cnt === 0 || (count >= K * 10 && cnt < minClusterCount && maxClusterCnt > minClusterCount * 2)) {
+        // Dead-code splitting: split the largest active cluster with small deterministic perturbation
+        const srcOff = maxClusterIdx * dim;
+        const srcInv = 1 / Math.max(1, counts[maxClusterIdx]!);
+        let normSq = 0;
+        for (let d = 0; d < dim; d++) {
+          const base = counts[maxClusterIdx]! > 0 ? sums[srcOff + d]! * srcInv : centroids[srcOff + d]!;
+          const v = base + (rng() - 0.5) * 1e-3;
+          centroids[off + d] = v;
+          normSq += v * v;
+        }
+        if (normalizeCentroids && normSq > 0) {
+          const invN = 1 / Math.sqrt(normSq);
+          for (let d = 0; d < dim; d++) centroids[off + d] = centroids[off + d]! * invN;
+        }
         continue;
       }
       const inv = 1 / cnt;

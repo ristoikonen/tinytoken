@@ -29,9 +29,11 @@ import {
 } from "./bgeEmbedding";
 import {
   buildAbqIndex,
+  loadCoarseIndex,
   scanCoarseCandidates,
   toUnitFloat32,
   type CoarseIndex,
+  type CoarseIndexMode,
 } from "./coarseIndex";
 import { dinoEmbeddingToHex, hexToDinoEmbedding } from "./dinoEmbedding";
 import { crc32 } from "./galois";
@@ -460,7 +462,8 @@ export interface SearchEngineOptions {
   useZip?: boolean;
   dataDirPath?: string;
   coarsePruneThreshold?: number;
-  coarseIndexMode?: "abq32" | "abq16";
+  coarseIndexMode?: CoarseIndexMode;
+  coarseSidecarPath?: string;
 }
 
 const DEFAULT_COARSE_PRUNE_THRESHOLD = 1000;
@@ -472,6 +475,7 @@ export class CompressedTokenSearchEngine {
   private metadataIndex: Map<string, ZipTokenIndexEntry> = new Map();
   private metadataStore: ZipTokenIndexEntry[] = [];
   private dinoCoarseIndex: CoarseIndex | null = null;
+  private dinoCoarseSource: "sidecar" | "memory" | "none" = "none";
   private coarseToStoreIdx: Int32Array | null = null;
   private zipFilePath: string;
   private dataDirPath: string;
@@ -531,22 +535,24 @@ export class CompressedTokenSearchEngine {
   }
 
   private getCoarseIndexMode(): "abq32" | "abq16" {
-    if (this.options?.coarseIndexMode) return this.options.coarseIndexMode;
+    if (this.options?.coarseIndexMode === "abq16") return "abq16";
+    if (this.options?.coarseIndexMode === "abq32") return "abq32";
     return Bun.env.APP_COARSE_INDEX_MODE?.trim().toLowerCase() === "abq16" ? "abq16" : "abq32";
   }
 
-
   public getCoarseIndexStats(): {
     active: boolean;
-    mode: "abq32" | "abq16";
+    mode: CoarseIndexMode;
+    source: "sidecar" | "memory" | "none";
     indexedCount: number;
     threshold: number;
     bytesInRam: number;
   } {
-    const mode = this.dinoCoarseIndex ? (this.dinoCoarseIndex.mode as "abq32" | "abq16") : this.getCoarseIndexMode();
+    const mode: CoarseIndexMode = this.dinoCoarseIndex ? this.dinoCoarseIndex.mode : this.getCoarseIndexMode();
     return {
       active: this.dinoCoarseIndex !== null,
       mode,
+      source: this.dinoCoarseSource,
       indexedCount: this.dinoCoarseIndex?.count ?? 0,
       threshold: this.getCoarsePruneThreshold(),
       bytesInRam: this.dinoCoarseIndex?.codes.byteLength ?? 0,
@@ -554,11 +560,12 @@ export class CompressedTokenSearchEngine {
   }
 
   /**
-   * Builds an L2-resident ABQ coarse index over eligible DINOv3 ViT-S/16 image entries
-   * when archive size reaches `coarsePruneThreshold` (strictly isolated by `embeddingModelId`).
+   * Loads a matching `.rvq2.idx` sidecar if present next to the archive (highest Recall@10 on real insects),
+   * or builds an L2-resident ABQ coarse index over eligible DINOv3 ViT-S/16 image entries.
    */
-  private rebuildDinoCoarseIndex(): void {
+  private async rebuildDinoCoarseIndex(): Promise<void> {
     this.dinoCoarseIndex = null;
+    this.dinoCoarseSource = "none";
     this.coarseToStoreIdx = null;
 
     const threshold = this.getCoarsePruneThreshold();
@@ -580,16 +587,47 @@ export class CompressedTokenSearchEngine {
     }
 
     const count = eligibleIndices.length;
-    const unitSlab = new Float32Array(count * 384);
     const mapToStore = new Int32Array(count);
     for (let c = 0; c < count; c++) {
-      const storeIdx = eligibleIndices[c]!;
-      mapToStore[c] = storeIdx;
-      const dino = this.metadataStore[storeIdx]!.dinoEmbedding!;
+      mapToStore[c] = eligibleIndices[c]!;
+    }
+
+    // 1. Prefer pre-trained `.rvq2.idx` sidecar next to the ZIP archive when mode isn't pinned to abq16/abq32
+    const pinnedAbq =
+      this.options?.coarseIndexMode === "abq16" || this.options?.coarseIndexMode === "abq32";
+    const sidecarCandidates: string[] = [];
+    if (this.options?.coarseSidecarPath) {
+      sidecarCandidates.push(this.options.coarseSidecarPath);
+    } else if (!pinnedAbq && this.isZipMode() && this.zipFilePath.toLowerCase().endsWith(".zip")) {
+      const base = this.zipFilePath.slice(0, -4);
+      sidecarCandidates.push(`${base}.rvq2.idx`, `${base}.idx`);
+    }
+
+    for (const candidatePath of sidecarCandidates) {
+      try {
+        if (await Bun.file(candidatePath).exists()) {
+          const loaded = await loadCoarseIndex(candidatePath);
+          if (loaded.count === count && loaded.dim === 384) {
+            this.dinoCoarseIndex = loaded;
+            this.dinoCoarseSource = "sidecar";
+            this.coarseToStoreIdx = mapToStore;
+            return;
+          }
+        }
+      } catch {
+        // Ignore corrupt/mismatched sidecar and fall back cleanly to in-RAM ABQ build
+      }
+    }
+
+    // 2. Fallback: zero-training in-RAM ABQ-32 / ABQ-16 build
+    const unitSlab = new Float32Array(count * 384);
+    for (let c = 0; c < count; c++) {
+      const dino = this.metadataStore[mapToStore[c]!]!.dinoEmbedding!;
       toUnitFloat32(dino, unitSlab.subarray(c * 384, (c + 1) * 384));
     }
 
     this.dinoCoarseIndex = buildAbqIndex(unitSlab, count, 384, this.getCoarseIndexMode());
+    this.dinoCoarseSource = "memory";
     this.coarseToStoreIdx = mapToStore;
   }
 
@@ -607,7 +645,7 @@ export class CompressedTokenSearchEngine {
     if (!this.isZipMode()) {
       await this.buildIndexFromDirectory();
       if (this.metadataStore.length > 0 || !(await Bun.file(this.zipFilePath).exists())) {
-        this.rebuildDinoCoarseIndex();
+        await this.rebuildDinoCoarseIndex();
         this.lastBootIndexMs = Math.round(((Bun.nanoseconds() - startNs) / 1e6) * 100) / 100;
         return;
       }
@@ -618,7 +656,7 @@ export class CompressedTokenSearchEngine {
       if (this.metadataStore.length === 0) {
         await this.buildIndexFromDirectory();
       }
-      this.rebuildDinoCoarseIndex();
+      await this.rebuildDinoCoarseIndex();
       this.lastBootIndexMs = Math.round(((Bun.nanoseconds() - startNs) / 1e6) * 100) / 100;
       return;
     }
@@ -799,7 +837,7 @@ export class CompressedTokenSearchEngine {
       }
     }
 
-    this.rebuildDinoCoarseIndex();
+    await this.rebuildDinoCoarseIndex();
     this.lastBootIndexMs = Math.round(((Bun.nanoseconds() - startNs) / 1e6) * 100) / 100;
   }
 
@@ -1073,7 +1111,12 @@ export class CompressedTokenSearchEngine {
       queryModelId === EmbeddingModelId.DINOV3_VITS16_Q8
     ) {
       const queryUnit = toUnitFloat32(queryDino);
-      const minBudget = this.dinoCoarseIndex.bytesPerCode === 2 ? 500 : 300;
+      const minBudget =
+        this.dinoCoarseIndex.mode === "rvq2"
+          ? 400
+          : this.dinoCoarseIndex.bytesPerCode === 2
+            ? 500
+            : 300;
       const budget = Math.max(limit * 4, minBudget);
       const candOrdinals = scanCoarseCandidates(queryUnit, this.dinoCoarseIndex, budget);
       const pruned: ZipTokenIndexEntry[] = [];
