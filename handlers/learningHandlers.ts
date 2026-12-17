@@ -13,9 +13,56 @@ import { listTokenArchives, type ArchiveManager } from "../utils/archiveManager"
 import { errorResponse, jsonResponse, verifySameOriginMutation } from "../utils/response";
 import type { VisualTraitCategory, VisualTraitRegistry } from "../utils/visualTraitRegistry";
 
-export class LearningHandlers {
-  private swapLockInProgress = false;
+const DEFAULT_MAX_ARCHIVE_UPLOAD_MB = 500;
 
+function getMaxArchiveUploadBytes(): number {
+  const raw = Bun.env.APP_MAX_ARCHIVE_UPLOAD_MB ?? Bun.env.MAX_ARCHIVE_UPLOAD_MB;
+  const parsed = raw ? Number(raw) : NaN;
+  const mb = Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_MAX_ARCHIVE_UPLOAD_MB;
+  return Math.floor(mb * 1024 * 1024);
+}
+
+async function readBoundedRequestBytes(
+  req: Request,
+  maxBytes: number,
+): Promise<{ ok: true; bytes: Uint8Array } | { ok: false; status: number; error: string }> {
+  if (!req.body) {
+    const arr = new Uint8Array(await req.arrayBuffer());
+    if (arr.byteLength > maxBytes) {
+      return { ok: false, status: 413, error: `Archive upload exceeds limit (${maxBytes} bytes)` };
+    }
+    return { ok: true, bytes: arr };
+  }
+
+  const reader = req.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        return { ok: false, status: 413, error: `Archive upload exceeds limit (${maxBytes} bytes)` };
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return { ok: true, bytes: merged };
+}
+
+export class LearningHandlers {
   constructor(
     private archiveManager: ArchiveManager,
     private visualRegistry: VisualTraitRegistry,
@@ -24,7 +71,7 @@ export class LearningHandlers {
   /**
    * POST /api/archive/swap
    * Second archive-ingestion path: Accepts a pre-built tokens.zip archive directly,
-   * validates it strictly, and transactionally swaps it into active generation.
+   * enforces upload size limits before buffering, validates structurally, and swaps atomically.
    */
   public async handleArchiveSwap(req: Request): Promise<Response> {
     const forbidden = verifySameOriginMutation(req, [
@@ -34,11 +81,22 @@ export class LearningHandlers {
     ]);
     if (forbidden) return forbidden;
 
-    if (this.swapLockInProgress) {
-      return errorResponse("Another archive swap is currently in progress", 409);
+    const maxUploadBytes = getMaxArchiveUploadBytes();
+    const contentLengthHeader = req.headers.get("content-length");
+    if (contentLengthHeader) {
+      const declaredBytes = Number(contentLengthHeader);
+      if (Number.isFinite(declaredBytes) && declaredBytes > maxUploadBytes) {
+        return errorResponse(
+          `Archive upload exceeds maximum allowed size (${Math.round(maxUploadBytes / (1024 * 1024))} MB)`,
+          413,
+        );
+      }
     }
 
-    this.swapLockInProgress = true;
+    if (!this.archiveManager.tryAcquireWriteLock()) {
+      return errorResponse("Another archive write or swap is currently in progress", 409);
+    }
+
     try {
       const contentType = req.headers.get("content-type") || "";
       let archiveBytes: Uint8Array | null = null;
@@ -48,14 +106,25 @@ export class LearningHandlers {
           const formData = await req.formData();
           const file = formData.get("archive") || formData.get("file");
           if (file && typeof (file as any).arrayBuffer === "function") {
-            archiveBytes = new Uint8Array(await (file as Blob).arrayBuffer());
+            const blob = file as Blob;
+            if (blob.size > maxUploadBytes) {
+              return errorResponse(
+                `Archive upload exceeds maximum allowed size (${Math.round(maxUploadBytes / (1024 * 1024))} MB)`,
+                413,
+              );
+            }
+            archiveBytes = new Uint8Array(await blob.arrayBuffer());
           }
         } catch (err: any) {
           return errorResponse(`Could not parse multipart form: ${err?.message || String(err)}`, 400);
         }
       } else {
         try {
-          archiveBytes = new Uint8Array(await req.arrayBuffer());
+          const readRes = await readBoundedRequestBytes(req, maxUploadBytes);
+          if (!readRes.ok) {
+            return errorResponse(readRes.error, readRes.status);
+          }
+          archiveBytes = readRes.bytes;
         } catch (err: any) {
           return errorResponse(`Could not read request body: ${err?.message || String(err)}`, 400);
         }
@@ -63,6 +132,12 @@ export class LearningHandlers {
 
       if (!archiveBytes || archiveBytes.length < 22) {
         return errorResponse("Empty or invalid archive payload. Provide a valid ZIP container.", 400);
+      }
+      if (archiveBytes.length > maxUploadBytes) {
+        return errorResponse(
+          `Archive upload exceeds maximum allowed size (${Math.round(maxUploadBytes / (1024 * 1024))} MB)`,
+          413,
+        );
       }
 
       const swapResult = await this.archiveManager.swapArchive(archiveBytes);
@@ -96,7 +171,7 @@ export class LearningHandlers {
     } catch (err: any) {
       return errorResponse(`Archive swap failed: ${err?.message || String(err)}`, 500);
     } finally {
-      this.swapLockInProgress = false;
+      this.archiveManager.releaseWriteLock();
     }
   }
 

@@ -482,12 +482,15 @@ export function corsResponse(
 export function fileResponse(
   body: any,
   fileType = "",
-  options: { allowSameOriginFrame?: boolean } = {},
+  options: { allowSameOriginFrame?: boolean; cacheControl?: string } = {},
 ): Response {
   const allowFrame = Boolean(options.allowSameOriginFrame);
+  const cacheControl =
+    options.cacheControl ??
+    (getOriginalAssetAccessMode() === "admin" ? "private, no-store" : "public, max-age=3600");
   const headers: Record<string, string> = {
     "Content-Type": fileType || body?.type || "application/octet-stream",
-    "Cache-Control": "public, max-age=3600",
+    "Cache-Control": cacheControl,
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",
     "X-Frame-Options": allowFrame ? "SAMEORIGIN" : "DENY",

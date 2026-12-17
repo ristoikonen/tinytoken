@@ -993,6 +993,21 @@ export class CompressedTokenSearchEngine {
     return results;
   }
 
+  /**
+   * O(1)-per-ID DTO hydration preserving input order (used by SQLite FTS5 search without truncating large archives).
+   */
+  public getHitsByIds(ids: ReadonlyArray<string>): SearchHitDTO[] {
+    const results: SearchHitDTO[] = [];
+    const seen = new Set<string>();
+    for (const id of ids) {
+      const entry = this.metadataIndex.get(id);
+      if (!entry || seen.has(entry.id)) continue;
+      seen.add(entry.id);
+      results.push(this.toSearchHitDTO(entry));
+    }
+    return results;
+  }
+
   private isDocumentEntry(entry: ZipTokenIndexEntry): boolean {
     return (
       entry.sourcePath.startsWith("/api/document/") ||

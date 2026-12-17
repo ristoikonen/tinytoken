@@ -351,6 +351,24 @@ export class ArchiveManager {
   private activeCrc32Hex = "00000000";
   private currentGeneration: ImmutableArchiveGeneration;
   private pendingLegacySync: (() => Promise<void>) | null = null;
+  private writeLockInProgress = false;
+
+  /**
+   * Shared archive-mutation lock preventing concurrent swap, rebuild, create, and mutate races.
+   */
+  public isWriteLocked(): boolean {
+    return this.writeLockInProgress;
+  }
+
+  public tryAcquireWriteLock(): boolean {
+    if (this.writeLockInProgress) return false;
+    this.writeLockInProgress = true;
+    return true;
+  }
+
+  public releaseWriteLock(): void {
+    this.writeLockInProgress = false;
+  }
 
   constructor(
     searchEngine: CompressedTokenSearchEngine,

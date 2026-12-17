@@ -49,6 +49,25 @@ import {
 export class TokenApiHandlers {
   private writeLockInProgress = false;
 
+  private tryAcquireArchiveWriteLock(): boolean {
+    if (this.archiveManager) return this.archiveManager.tryAcquireWriteLock();
+    if (this.writeLockInProgress) return false;
+    this.writeLockInProgress = true;
+    return true;
+  }
+
+  private releaseArchiveWriteLock(): void {
+    if (this.archiveManager) {
+      this.archiveManager.releaseWriteLock();
+    } else {
+      this.writeLockInProgress = false;
+    }
+  }
+
+  private isArchiveWriteLocked(): boolean {
+    return this.archiveManager ? this.archiveManager.isWriteLocked() : this.writeLockInProgress;
+  }
+
   constructor(
     private engine: CompressedTokenSearchEngine,
     private pipeline: Win11TokenPipeline,
@@ -147,10 +166,7 @@ export class TokenApiHandlers {
     } else if (q.trim() && this.invertedIndex) {
       const ftsIds = this.invertedIndex.searchFts5(q, limit);
       if (ftsIds.length > 0) {
-        const ftsHits = this.engine
-          .searchOCR("", 500)
-          .filter((h) => ftsIds.includes(h.id))
-          .sort((a, b) => ftsIds.indexOf(a.id) - ftsIds.indexOf(b.id));
+        const ftsHits = this.engine.getHitsByIds(ftsIds);
         const subHits = this.engine.searchOCR(q, limit);
         const seen = new Set(ftsHits.map((h) => h.id));
         for (const sh of subHits) {
@@ -529,11 +545,10 @@ export class TokenApiHandlers {
     const forbidden = verifySameOriginMutation(req);
     if (forbidden) return forbidden;
 
-    if (this.writeLockInProgress) {
+    if (!this.tryAcquireArchiveWriteLock()) {
       return errorResponse("Another archive write or rebuild is currently in progress", 409);
     }
 
-    this.writeLockInProgress = true;
     try {
       const rawToken = await this.engine.extractToken(id);
       if (!rawToken) {
@@ -576,7 +591,7 @@ export class TokenApiHandlers {
         snarkValid: decoded.snarkAttestation.valid,
       });
     } finally {
-      this.writeLockInProgress = false;
+      this.releaseArchiveWriteLock();
     }
   }
 
@@ -589,7 +604,7 @@ export class TokenApiHandlers {
     const forbidden = verifySameOriginMutation(req);
     if (forbidden) return forbidden;
 
-    if (this.writeLockInProgress) {
+    if (this.isArchiveWriteLocked()) {
       return errorResponse("Another archive write or rebuild is currently in progress", 409);
     }
 
@@ -626,7 +641,9 @@ export class TokenApiHandlers {
       this.imageDir = overrideDir;
     }
 
-    this.writeLockInProgress = true;
+    if (!this.tryAcquireArchiveWriteLock()) {
+      return errorResponse("Another archive write or rebuild is currently in progress", 409);
+    }
     try {
       const buildRes = await this.pipeline.buildTokenArchive(overrideDir);
       await this.engine.buildIndex();
@@ -657,7 +674,7 @@ export class TokenApiHandlers {
         metrics: buildRes.benchmarkReport,
       });
     } finally {
-      this.writeLockInProgress = false;
+      this.releaseArchiveWriteLock();
     }
   }
 
@@ -671,7 +688,7 @@ export class TokenApiHandlers {
     const forbidden = verifySameOriginMutation(req);
     if (forbidden) return forbidden;
 
-    if (this.writeLockInProgress) {
+    if (this.isArchiveWriteLocked()) {
       return errorResponse("Another archive write or rebuild is currently in progress", 409);
     }
 
@@ -766,7 +783,9 @@ export class TokenApiHandlers {
       return { archiveName: cleanArchiveName || undefined, frozenArchiveId };
     };
 
-    this.writeLockInProgress = true;
+    if (!this.tryAcquireArchiveWriteLock()) {
+      return errorResponse("Another archive write or rebuild is currently in progress", 409);
+    }
     try {
       const t0 = performance.now();
 
@@ -858,7 +877,7 @@ export class TokenApiHandlers {
         frozenArchiveId,
       });
     } finally {
-      this.writeLockInProgress = false;
+      this.releaseArchiveWriteLock();
     }
   }
 

@@ -318,4 +318,100 @@ describe("Quality Control Rollout: Guards, Original-Asset Capability, Collection
       archiveManager.closeStateDb();
     }
   });
+
+  test("FTS5 returns hits beyond index 500, shared ArchiveManager write lock blocks concurrent swaps, upload cap returns 413, and admin fileResponse is private/no-store", async () => {
+    const { LearningHandlers } = await import("../handlers/learningHandlers");
+    const { visualTraitRegistry } = await import("../utils/visualTraitRegistry");
+    const { VqInvertedIndexEngine } = await import("../utils/vqInvertedIndex");
+    const { fileResponse } = await import("../utils/response");
+
+    // 1. Build an archive with 520 tokens where unique species sits at #519 (past old 500 cap!)
+    const bigZipPath = `${TEST_DIR}/big_fts_520.zip`;
+    const baseTok = await generateMockTinyTokenBuffer("tok_seed", "seed");
+    const items = Array.from({ length: 520 }, (_, i) => {
+      const id = `tok_${String(i).padStart(4, "0")}`;
+      const item = makeArchiveItem(id, baseTok, i % 256);
+      item.meta.ocrText = i === 519 ? "Myrmecia pyriformis giant bull ant" : `filler specimen ${i}`;
+      item.meta.filename = i === 519 ? "519_Myrmecia_pyriformis.jpg" : `filler_${i}.jpg`;
+      return item;
+    });
+    await writeNativeTokenZipArchive(bigZipPath, items);
+
+    const engine = new CompressedTokenSearchEngine(bigZipPath, { useZip: true, dataDirPath: TEST_DIR });
+    await engine.buildIndex();
+    const inverted = new VqInvertedIndexEngine(":memory:");
+    await inverted.syncTokens(engine.getAllEntries());
+    const archiveManager = new ArchiveManager(engine, bigZipPath, inverted);
+    const tokenHandlers = new TokenApiHandlers(engine, {} as any, "./images", inverted, "./documents", archiveManager);
+    const learningHandlers = new LearningHandlers(archiveManager, visualTraitRegistry);
+
+    const prevMaxUpload = Bun.env.APP_MAX_ARCHIVE_UPLOAD_MB;
+    const prevAccess = Bun.env.ORIGINAL_ASSET_ACCESS;
+    try {
+      // 1. FTS5 search finds token #519 cleanly (no 500-entry truncation)
+      const searchRes = tokenHandlers.handleSearch(new URL("http://localhost:3000/api/search?q=pyriformis&limit=10"));
+      const searchJson = (await searchRes.json()) as { count: number; hits: Array<{ id: string }> };
+      expect(searchJson.count).toBe(1);
+      expect(searchJson.hits[0]?.id).toBe("tok_0519");
+
+      // 2. Shared ArchiveManager write lock prevents concurrent swap + rebuild race
+      expect(archiveManager.tryAcquireWriteLock()).toBe(true);
+      const lockedSwap = await learningHandlers.handleArchiveSwap(
+        new Request("http://localhost:3000/api/archive/swap", {
+          method: "POST",
+          headers: { "Content-Type": "application/zip", Origin: "http://localhost:3000" },
+          body: new Uint8Array(32),
+        }),
+      );
+      expect(lockedSwap.status).toBe(409);
+
+      const lockedRebuild = await tokenHandlers.handleRebuildIndex(
+        new Request("http://localhost:3000/api/index/rebuild", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Origin: "http://localhost:3000" },
+          body: "{}",
+        }),
+      );
+      expect(lockedRebuild.status).toBe(409);
+      archiveManager.releaseWriteLock();
+
+      // 3. Bounded upload limit rejects oversized payload with 413 (header & streamed body)
+      Bun.env.APP_MAX_ARCHIVE_UPLOAD_MB = "0.001"; // ~1048 bytes
+      const headerTooBig = await learningHandlers.handleArchiveSwap(
+        new Request("http://localhost:3000/api/archive/swap", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/zip",
+            "Content-Length": "50000",
+            Origin: "http://localhost:3000",
+          },
+          body: new Uint8Array(64),
+        }),
+      );
+      expect(headerTooBig.status).toBe(413);
+
+      const streamedTooBig = await learningHandlers.handleArchiveSwap(
+        new Request("http://localhost:3000/api/archive/swap", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/zip",
+            Origin: "http://localhost:3000",
+          },
+          body: new Uint8Array(4096),
+        }),
+      );
+      expect(streamedTooBig.status).toBe(413);
+
+      // 4. Admin-gated fileResponse emits Cache-Control: private, no-store
+      Bun.env.ORIGINAL_ASSET_ACCESS = "admin";
+      const adminFileRes = fileResponse(new Uint8Array([1, 2, 3]), "image/jpeg");
+      expect(adminFileRes.headers.get("cache-control")).toBe("private, no-store");
+    } finally {
+      archiveManager.closeStateDb();
+      if (prevMaxUpload === undefined) delete Bun.env.APP_MAX_ARCHIVE_UPLOAD_MB;
+      else Bun.env.APP_MAX_ARCHIVE_UPLOAD_MB = prevMaxUpload;
+      if (prevAccess === undefined) delete Bun.env.ORIGINAL_ASSET_ACCESS;
+      else Bun.env.ORIGINAL_ASSET_ACCESS = prevAccess;
+    }
+  });
 });
