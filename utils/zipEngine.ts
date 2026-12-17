@@ -88,33 +88,171 @@ export interface SerializedManifestEntry {
   bgeModelId?: EmbeddingModelId;
 }
 
+type TokenZipMetaInput = Omit<
+  ZipTokenIndexEntry,
+  | "localHeaderOffset"
+  | "dataOffset"
+  | "compressedSize"
+  | "uncompressedSize"
+  | "compressionMethod"
+  | "crc32"
+>;
+
+export interface TokenZipEntryInput {
+  entryName: string;
+  tokenBytes: Uint8Array;
+  meta: TokenZipMetaInput;
+}
+
+interface ZipEntryOffsets {
+  localHeaderOffset: number;
+  dataOffset: number;
+  compressedSize: number;
+  uncompressedSize: number;
+  compressionMethod: number;
+  crc32: number;
+}
+
+const zipTextEncoder = new TextEncoder();
+
+function buildZipEntryHeaders(
+  nameBytes: Uint8Array,
+  compressionMethod: number,
+  entryCrc: number,
+  compressedSize: number,
+  uncompressedSize: number,
+  localHeaderOffset: number,
+): { localHeader: Uint8Array; centralHeader: Uint8Array } {
+  const localHeader = new Uint8Array(30 + nameBytes.length);
+  const lView = new DataView(localHeader.buffer);
+  lView.setUint32(0, ZIP_LOCAL_FILE_HEADER_SIG, true);
+  lView.setUint16(4, 20, true);
+  lView.setUint16(6, 0, true);
+  lView.setUint16(8, compressionMethod, true);
+  lView.setUint16(10, 0, true);
+  lView.setUint16(12, 0, true);
+  lView.setUint32(14, entryCrc, true);
+  lView.setUint32(18, compressedSize, true);
+  lView.setUint32(22, uncompressedSize, true);
+  lView.setUint16(26, nameBytes.length, true);
+  lView.setUint16(28, 0, true);
+  localHeader.set(nameBytes, 30);
+
+  const centralHeader = new Uint8Array(46 + nameBytes.length);
+  const cView = new DataView(centralHeader.buffer);
+  cView.setUint32(0, ZIP_CENTRAL_DIR_HEADER_SIG, true);
+  cView.setUint16(4, 20, true);
+  cView.setUint16(6, 20, true);
+  cView.setUint16(8, 0, true);
+  cView.setUint16(10, compressionMethod, true);
+  cView.setUint16(12, 0, true);
+  cView.setUint16(14, 0, true);
+  cView.setUint32(16, entryCrc, true);
+  cView.setUint32(20, compressedSize, true);
+  cView.setUint32(24, uncompressedSize, true);
+  cView.setUint16(28, nameBytes.length, true);
+  cView.setUint16(30, 0, true);
+  cView.setUint16(32, 0, true);
+  cView.setUint16(34, 0, true);
+  cView.setUint16(36, 0, true);
+  cView.setUint32(38, 0, true);
+  cView.setUint32(42, localHeaderOffset, true);
+  centralHeader.set(nameBytes, 46);
+
+  return { localHeader, centralHeader };
+}
+
+function buildZipEocd(totalEntriesCount: number, centralDirSize: number, centralDirOffset: number): Uint8Array {
+  const eocd = new Uint8Array(22);
+  const eView = new DataView(eocd.buffer);
+  eView.setUint32(0, ZIP_EOCD_SIG, true);
+  eView.setUint16(4, 0, true);
+  eView.setUint16(6, 0, true);
+  eView.setUint16(8, totalEntriesCount > 65535 ? 65535 : totalEntriesCount, true);
+  eView.setUint16(10, totalEntriesCount > 65535 ? 65535 : totalEntriesCount, true);
+  eView.setUint32(12, centralDirSize, true);
+  eView.setUint32(16, centralDirOffset, true);
+  eView.setUint16(20, 0, true);
+  return eocd;
+}
+
+function toSerializedManifestEntry(
+  entryName: string,
+  meta: TokenZipMetaInput,
+  offsets: ZipEntryOffsets,
+): SerializedManifestEntry {
+  return {
+    id: meta.id,
+    entryName,
+    filename: meta.filename,
+    sourcePath: meta.sourcePath,
+    mimeType: meta.mimeType,
+    page: meta.page,
+    totalPages: meta.totalPages,
+    width: meta.width,
+    height: meta.height,
+    originalFileSize: meta.originalFileSize,
+    ...(meta.sourceHash ? { sourceHash: meta.sourceHash } : {}),
+    previewFormat: meta.previewFormat,
+    flags: meta.flags,
+    ocrText: meta.ocrText,
+    createdAt: meta.createdAt,
+    localHeaderOffset: offsets.localHeaderOffset,
+    dataOffset: offsets.dataOffset,
+    compressedSize: offsets.compressedSize,
+    uncompressedSize: offsets.uncompressedSize,
+    compressionMethod: offsets.compressionMethod,
+    crc32: offsets.crc32,
+    merkleRootHex: meta.merkleRootHex,
+    contentId: meta.contentId ?? meta.merkleRootHex,
+    snarkVerified: meta.snarkVerified,
+    vqHex: vqGridToHex(meta.vqIndices),
+    ...(meta.dinoEmbedding ? { dinoHex: dinoEmbeddingToHex(meta.dinoEmbedding) } : {}),
+    ...(meta.embeddingModelId !== undefined ? { embeddingModelId: meta.embeddingModelId } : {}),
+    ...(meta.bgeEmbedding ? { bgeHex: bgeEmbeddingToHex(meta.bgeEmbedding) } : {}),
+    ...(meta.bgeModelId !== undefined ? { bgeModelId: meta.bgeModelId } : {}),
+  };
+}
+
 /**
- * Builds a standard random-access ZIP archive buffer in memory containing 25 KB .token entries
- * and a trailing `_index.json` fast manifest.
+ * Streaming PKZIP Writer backed by Bun's native `Bun.file(path).writer()` (FileSink).
+ * Writes each 25 KB `.token` directly to disk as it is encoded, keeping memory O(workers).
  */
-export function buildNativeTokenZipBuffer(
-  tokenEntries: Array<{
-    entryName: string;
-    tokenBytes: Uint8Array;
-    meta: Omit<
-      ZipTokenIndexEntry,
-      | "localHeaderOffset"
-      | "dataOffset"
-      | "compressedSize"
-      | "uncompressedSize"
-      | "compressionMethod"
-      | "crc32"
-    >;
-  }>,
-): Uint8Array {
-  const localChunks: Uint8Array[] = [];
-  const centralChunks: Uint8Array[] = [];
-  const manifestRecords: SerializedManifestEntry[] = [];
+export class StreamingZipWriter {
+  private readonly zipFilePath: string;
+  private readonly sink: ReturnType<ReturnType<typeof Bun.file>["writer"]>;
+  private readonly centralChunks: Uint8Array[] = [];
+  private readonly manifestRecords: SerializedManifestEntry[] = [];
+  private currentOffset = 0;
+  private bufferedBytes = 0;
+  private writeNsTotal = 0;
+  private closed = false;
 
-  let currentOffset = 0;
+  private static readonly FLUSH_THRESHOLD_BYTES = 4 * 1024 * 1024; // 4 MB
 
-  const appendEntry = (name: string, rawPayload: Uint8Array, useDeflate: boolean) => {
-    const nameBytes = new TextEncoder().encode(name);
+  private constructor(zipFilePath: string, highWaterMark: number) {
+    this.zipFilePath = zipFilePath;
+    this.sink = Bun.file(zipFilePath).writer({ highWaterMark });
+  }
+
+  public static async create(
+    zipFilePath: string,
+    highWaterMark = 1024 * 1024,
+  ): Promise<StreamingZipWriter> {
+    await Bun.write(zipFilePath, new Uint8Array(0));
+    return new StreamingZipWriter(zipFilePath, highWaterMark);
+  }
+
+  public get tokenCount(): number {
+    return this.manifestRecords.length;
+  }
+
+  public appendRaw(name: string, rawPayload: Uint8Array, useDeflate = false): ZipEntryOffsets {
+    if (this.closed) {
+      throw new Error(`StreamingZipWriter already finalized or aborted (${this.zipFilePath})`);
+    }
+    const t0 = Bun.nanoseconds();
+    const nameBytes = zipTextEncoder.encode(name);
     const uncompressedSize = rawPayload.length;
     const entryCrc = crc32(rawPayload);
 
@@ -128,50 +266,132 @@ export function buildNativeTokenZipBuffer(
       }
     }
     const compressedSize = payloadToWrite.length;
+    const localHeaderOffset = this.currentOffset;
+    const dataOffset = localHeaderOffset + 30 + nameBytes.length;
+
+    const { localHeader, centralHeader } = buildZipEntryHeaders(
+      nameBytes,
+      compressionMethod,
+      entryCrc,
+      compressedSize,
+      uncompressedSize,
+      localHeaderOffset,
+    );
+
+    this.sink.write(localHeader);
+    this.sink.write(payloadToWrite);
+    const written = localHeader.length + compressedSize;
+    this.currentOffset += written;
+    this.bufferedBytes += written;
+    this.centralChunks.push(centralHeader);
+    this.writeNsTotal += Bun.nanoseconds() - t0;
+
+    return {
+      localHeaderOffset,
+      dataOffset,
+      compressedSize,
+      uncompressedSize,
+      compressionMethod,
+      crc32: entryCrc,
+    };
+  }
+
+  public appendToken(entryName: string, tokenBytes: Uint8Array, meta: TokenZipMetaInput): void {
+    const offsets = this.appendRaw(entryName, tokenBytes, false);
+    this.manifestRecords.push(toSerializedManifestEntry(entryName, meta, offsets));
+  }
+
+  public async flushIfNeeded(): Promise<void> {
+    if (this.closed || this.bufferedBytes < StreamingZipWriter.FLUSH_THRESHOLD_BYTES) return;
+    const t0 = Bun.nanoseconds();
+    await this.sink.flush();
+    this.bufferedBytes = 0;
+    this.writeNsTotal += Bun.nanoseconds() - t0;
+  }
+
+  public async finalize(): Promise<{ totalBytes: number; tokenCount: number; writeElapsedNs: number }> {
+    if (this.closed) {
+      throw new Error(`StreamingZipWriter already finalized or aborted (${this.zipFilePath})`);
+    }
+    const t0 = Bun.nanoseconds();
+    const manifestBytes = zipTextEncoder.encode(JSON.stringify(this.manifestRecords));
+    this.appendRaw(FAST_MANIFEST_ENTRY_NAME, manifestBytes, true);
+
+    const centralDirOffset = this.currentOffset;
+    let centralDirSize = 0;
+    for (const chunk of this.centralChunks) {
+      this.sink.write(chunk);
+      centralDirSize += chunk.length;
+    }
+
+    const totalEntriesCount = this.manifestRecords.length + 1;
+    const eocd = buildZipEocd(totalEntriesCount, centralDirSize, centralDirOffset);
+    this.sink.write(eocd);
+
+    this.closed = true;
+    await this.sink.end();
+    this.writeNsTotal += Bun.nanoseconds() - t0;
+
+    return {
+      totalBytes: centralDirOffset + centralDirSize + 22,
+      tokenCount: this.manifestRecords.length,
+      writeElapsedNs: this.writeNsTotal,
+    };
+  }
+
+  public async abort(): Promise<void> {
+    if (!this.closed) {
+      this.closed = true;
+      try {
+        await this.sink.end();
+      } catch { }
+    }
+    try {
+      await Bun.file(this.zipFilePath).delete();
+    } catch { }
+  }
+}
+
+/**
+ * Builds a standard random-access ZIP archive buffer in memory containing 25 KB .token entries
+ * and a trailing `_index.json` fast manifest.
+ */
+export function buildNativeTokenZipBuffer(tokenEntries: TokenZipEntryInput[]): Uint8Array {
+  const localChunks: Uint8Array[] = [];
+  const centralChunks: Uint8Array[] = [];
+  const manifestRecords: SerializedManifestEntry[] = [];
+
+  let currentOffset = 0;
+
+  const appendEntry = (name: string, rawPayload: Uint8Array, useDeflate: boolean): ZipEntryOffsets => {
+    const nameBytes = zipTextEncoder.encode(name);
+    const uncompressedSize = rawPayload.length;
+    const entryCrc = crc32(rawPayload);
+
+    let payloadToWrite: Uint8Array = rawPayload;
+    let compressionMethod = 0;
+    if (useDeflate && rawPayload.length > 128) {
+      const deflated = Bun.deflateSync(new Uint8Array(rawPayload));
+      if (deflated.length < rawPayload.length) {
+        payloadToWrite = deflated;
+        compressionMethod = 8;
+      }
+    }
+    const compressedSize = payloadToWrite.length;
     const localHeaderOffset = currentOffset;
     const dataOffset = localHeaderOffset + 30 + nameBytes.length;
 
-    // 1. Local File Header (30 bytes + name)
-    const localHeader = new Uint8Array(30 + nameBytes.length);
-    const lView = new DataView(localHeader.buffer);
-    lView.setUint32(0, ZIP_LOCAL_FILE_HEADER_SIG, true);
-    lView.setUint16(4, 20, true); // Version needed (2.0)
-    lView.setUint16(6, 0, true);  // Flags
-    lView.setUint16(8, compressionMethod, true);
-    lView.setUint16(10, 0, true); // Mod time
-    lView.setUint16(12, 0, true); // Mod date
-    lView.setUint32(14, entryCrc, true);
-    lView.setUint32(18, compressedSize, true);
-    lView.setUint32(22, uncompressedSize, true);
-    lView.setUint16(26, nameBytes.length, true);
-    lView.setUint16(28, 0, true); // Extra len
-    localHeader.set(nameBytes, 30);
+    const { localHeader, centralHeader } = buildZipEntryHeaders(
+      nameBytes,
+      compressionMethod,
+      entryCrc,
+      compressedSize,
+      uncompressedSize,
+      localHeaderOffset,
+    );
 
     localChunks.push(localHeader, payloadToWrite);
     currentOffset += localHeader.length + compressedSize;
-
-    // 2. Central Directory Header (46 bytes + name)
-    const centralHeader = new Uint8Array(46 + nameBytes.length);
-    const cView = new DataView(centralHeader.buffer);
-    cView.setUint32(0, ZIP_CENTRAL_DIR_HEADER_SIG, true);
-    cView.setUint16(4, 20, true);  // Version made by
-    cView.setUint16(6, 20, true);  // Version needed
-    cView.setUint16(8, 0, true);   // Flags
-    cView.setUint16(10, compressionMethod, true);
-    cView.setUint16(12, 0, true);  // Mod time
-    cView.setUint16(14, 0, true);  // Mod date
-    cView.setUint32(16, entryCrc, true);
-    cView.setUint32(20, compressedSize, true);
-    cView.setUint32(24, uncompressedSize, true);
-    cView.setUint16(28, nameBytes.length, true);
-    cView.setUint16(30, 0, true);  // Extra len
-    cView.setUint16(32, 0, true);  // Comment len
-    cView.setUint16(34, 0, true);  // Disk number
-    cView.setUint16(36, 0, true);  // Internal attrs
-    cView.setUint32(38, 0, true);  // External attrs
-    cView.setUint32(42, localHeaderOffset, true);
-    centralHeader.set(nameBytes, 46);
-
     centralChunks.push(centralHeader);
 
     return {
@@ -184,52 +404,12 @@ export function buildNativeTokenZipBuffer(
     };
   };
 
-  // Write all 25 KB token entries (STORE mode by default for zero-decompress random-access slicing)
   for (const item of tokenEntries) {
     const offsets = appendEntry(item.entryName, item.tokenBytes, false);
-    manifestRecords.push({
-      id: item.meta.id,
-      entryName: item.entryName,
-      filename: item.meta.filename,
-      sourcePath: item.meta.sourcePath,
-      mimeType: item.meta.mimeType,
-      page: item.meta.page,
-      totalPages: item.meta.totalPages,
-      width: item.meta.width,
-      height: item.meta.height,
-      originalFileSize: item.meta.originalFileSize,
-      ...(item.meta.sourceHash ? { sourceHash: item.meta.sourceHash } : {}),
-      previewFormat: item.meta.previewFormat,
-      flags: item.meta.flags,
-      ocrText: item.meta.ocrText,
-      createdAt: item.meta.createdAt,
-      localHeaderOffset: offsets.localHeaderOffset,
-      dataOffset: offsets.dataOffset,
-      compressedSize: offsets.compressedSize,
-      uncompressedSize: offsets.uncompressedSize,
-      compressionMethod: offsets.compressionMethod,
-      crc32: offsets.crc32,
-      merkleRootHex: item.meta.merkleRootHex,
-      contentId: item.meta.contentId ?? item.meta.merkleRootHex,
-      snarkVerified: item.meta.snarkVerified,
-      vqHex: vqGridToHex(item.meta.vqIndices),
-      ...(item.meta.dinoEmbedding
-        ? { dinoHex: dinoEmbeddingToHex(item.meta.dinoEmbedding) }
-        : {}),
-      ...(item.meta.embeddingModelId !== undefined
-        ? { embeddingModelId: item.meta.embeddingModelId }
-        : {}),
-      ...(item.meta.bgeEmbedding
-        ? { bgeHex: bgeEmbeddingToHex(item.meta.bgeEmbedding) }
-        : {}),
-      ...(item.meta.bgeModelId !== undefined
-        ? { bgeModelId: item.meta.bgeModelId }
-        : {}),
-    });
+    manifestRecords.push(toSerializedManifestEntry(item.entryName, item.meta, offsets));
   }
 
-  // Append compressed `_index.json` fast manifest entry as the final entry before Central Directory
-  const manifestBytes = new TextEncoder().encode(JSON.stringify(manifestRecords));
+  const manifestBytes = zipTextEncoder.encode(JSON.stringify(manifestRecords));
   appendEntry(FAST_MANIFEST_ENTRY_NAME, manifestBytes, true);
 
   const centralDirOffset = currentOffset;
@@ -238,18 +418,7 @@ export function buildNativeTokenZipBuffer(
     centralDirSize += c.length;
   }
 
-  // End of Central Directory Record (22 bytes)
-  const totalEntriesCount = tokenEntries.length + 1;
-  const eocd = new Uint8Array(22);
-  const eView = new DataView(eocd.buffer);
-  eView.setUint32(0, ZIP_EOCD_SIG, true);
-  eView.setUint16(4, 0, true);
-  eView.setUint16(6, 0, true);
-  eView.setUint16(8, totalEntriesCount > 65535 ? 65535 : totalEntriesCount, true);
-  eView.setUint16(10, totalEntriesCount > 65535 ? 65535 : totalEntriesCount, true);
-  eView.setUint32(12, centralDirSize, true);
-  eView.setUint32(16, centralDirOffset, true);
-  eView.setUint16(20, 0, true);
+  const eocd = buildZipEocd(tokenEntries.length + 1, centralDirSize, centralDirOffset);
 
   const totalSize = centralDirOffset + centralDirSize + 22;
   const finalArchive = new Uint8Array(totalSize);
@@ -267,30 +436,24 @@ export function buildNativeTokenZipBuffer(
 }
 
 /**
- * Writes a standard random-access ZIP archive directly to disk using Bun.write().
+ * Streams a standard random-access ZIP archive directly to disk using `StreamingZipWriter`.
  * Computes exact payload `dataOffset` values so each token can be sliced with zero header-parsing overhead.
  */
 export async function writeNativeTokenZipArchive(
   zipFilePath: string,
-  tokenEntries: Array<{
-    entryName: string;
-    tokenBytes: Uint8Array;
-    meta: Omit<
-      ZipTokenIndexEntry,
-      | "localHeaderOffset"
-      | "dataOffset"
-      | "compressedSize"
-      | "uncompressedSize"
-      | "compressionMethod"
-      | "crc32"
-    >;
-  }>,
+  tokenEntries: TokenZipEntryInput[],
 ): Promise<{ totalBytes: number; tokenCount: number; writeElapsedNs: number }> {
-  const finalArchive = buildNativeTokenZipBuffer(tokenEntries);
-  const tWrite0 = Bun.nanoseconds();
-  await Bun.write(zipFilePath, finalArchive);
-  const writeElapsedNs = Bun.nanoseconds() - tWrite0;
-  return { totalBytes: finalArchive.length, tokenCount: tokenEntries.length, writeElapsedNs };
+  const writer = await StreamingZipWriter.create(zipFilePath);
+  try {
+    for (const item of tokenEntries) {
+      writer.appendToken(item.entryName, item.tokenBytes, item.meta);
+      await writer.flushIfNeeded();
+    }
+    return await writer.finalize();
+  } catch (err) {
+    await writer.abort();
+    throw err;
+  }
 }
 
 export interface SearchEngineOptions {
@@ -371,6 +534,7 @@ export class CompressedTokenSearchEngine {
     if (this.options?.coarseIndexMode) return this.options.coarseIndexMode;
     return Bun.env.APP_COARSE_INDEX_MODE?.trim().toLowerCase() === "abq16" ? "abq16" : "abq32";
   }
+
 
   public getCoarseIndexStats(): {
     active: boolean;

@@ -52,7 +52,7 @@ import { vqGridToHex } from "./vqCodebook";
 import {
   type SerializedManifestEntry,
   CompressedTokenSearchEngine,
-  writeNativeTokenZipArchive,
+  StreamingZipWriter,
 } from "./zipEngine";
 
 export {
@@ -1042,124 +1042,161 @@ export class Win11TokenPipeline {
       return items;
     };
 
-    const archiveItems: ArchiveTokenItem[] = [];
+    // Cap libvips/sharp native cache so processing 10k+ images stays bounded in RAM
+    sharp.cache({ memory: 64, items: 64 });
+
+    const useZipArchive = this.isZipMode();
+    const dataDir = this.config.dataDirectory || "./data";
+    const stagingZipPath = `${this.config.outputZipPath}.staging`;
+    const zipWriter = useZipArchive ? await StreamingZipWriter.create(stagingZipPath) : null;
+    const dirManifestRecords: SerializedManifestEntry[] = [];
+    let dirTotalBytes = 0;
+    let dirWriteNs = 0;
     let imageTokens = 0;
     let documentTokens = 0;
 
-    // Concurrent worker pool (C = APP_WORKER_COUNT) for faster multi-core image throughput
-    const imageConcurrency = Math.min(getWorkerCount(), imagePaths.length || 1);
-    let pathIndex = 0;
-    const imageItemsByIndex: (ArchiveTokenItem | null)[] = new Array(imagePaths.length);
+    const persistTokenItem = async (item: ArchiveTokenItem): Promise<void> => {
+      if (zipWriter) {
+        zipWriter.appendToken(item.entryName, item.tokenBytes, item.meta);
+        await zipWriter.flushIfNeeded();
+        return;
+      }
 
-    const workers = Array.from({ length: imageConcurrency }, async () => {
-      while (pathIndex < imagePaths.length) {
-        const idx = pathIndex++;
-        const fullPath = imagePaths[idx]!;
+      const tWrite = Bun.nanoseconds();
+      await Bun.write(`${dataDir}/${item.entryName}`, item.tokenBytes);
+      dirWriteNs += Bun.nanoseconds() - tWrite;
+      dirTotalBytes += item.tokenBytes.length;
+
+      dirManifestRecords.push({
+        id: item.meta.id,
+        entryName: item.entryName,
+        filename: item.meta.filename,
+        sourcePath: item.meta.sourcePath,
+        mimeType: item.meta.mimeType,
+        page: item.meta.page,
+        totalPages: item.meta.totalPages,
+        width: item.meta.width,
+        height: item.meta.height,
+        originalFileSize: item.meta.originalFileSize,
+        ...(item.meta.sourceHash ? { sourceHash: item.meta.sourceHash } : {}),
+        previewFormat: item.meta.previewFormat,
+        flags: item.meta.flags,
+        ocrText: item.meta.ocrText,
+        createdAt: item.meta.createdAt,
+        localHeaderOffset: 0,
+        dataOffset: 0,
+        compressedSize: item.tokenBytes.length,
+        uncompressedSize: item.tokenBytes.length,
+        compressionMethod: 0,
+        crc32: 0,
+        merkleRootHex: item.meta.merkleRootHex,
+        snarkVerified: item.meta.snarkVerified,
+        vqHex: vqGridToHex(item.meta.vqIndices),
+        ...(item.meta.dinoEmbedding
+          ? { dinoHex: dinoEmbeddingToHex(item.meta.dinoEmbedding) }
+          : {}),
+        ...(item.meta.embeddingModelId !== undefined
+          ? { embeddingModelId: item.meta.embeddingModelId }
+          : {}),
+        ...(item.meta.bgeEmbedding
+          ? { bgeHex: bgeEmbeddingToHex(item.meta.bgeEmbedding) }
+          : {}),
+        ...(item.meta.bgeModelId !== undefined
+          ? { bgeModelId: item.meta.bgeModelId }
+          : {}),
+      });
+    };
+
+    try {
+      // Concurrent worker pool (C = APP_WORKER_COUNT) streaming each encoded token straight to disk
+      const imageConcurrency = Math.min(getWorkerCount(), imagePaths.length || 1);
+      let pathIndex = 0;
+
+      const workers = Array.from({ length: imageConcurrency }, async () => {
+        while (pathIndex < imagePaths.length) {
+          const idx = pathIndex++;
+          const fullPath = imagePaths[idx]!;
+          try {
+            const sourceHash = await this.hashSourceFile(fullPath, benchmark);
+            const cachedItems = await tryReuse(fullPath, false, sourceHash);
+            let item: ArchiveTokenItem | null;
+            if (cachedItems) {
+              item = cachedItems[0] ?? null;
+            } else {
+              // generate token - image
+              item = await this.tokenizeImageFile(
+                fullPath,
+                nextTokenCounter++,
+                benchmark,
+              );
+              if (item) item.meta.sourceHash = sourceHash;
+            }
+            if (item) {
+              await persistTokenItem(item);
+              imageTokens++;
+            }
+          } catch (err) {
+            console.error(`Skipping image file "${fullPath}" due to processing error:`, err);
+          }
+        }
+      });
+      await Promise.all(workers);
+
+      for (const fullPath of documentPaths) {
         try {
           const sourceHash = await this.hashSourceFile(fullPath, benchmark);
-          const cachedItems = await tryReuse(fullPath, false, sourceHash);
-          if (cachedItems) {
-            imageItemsByIndex[idx] = cachedItems[0] ?? null;
-          } else {
-            // generate token - image
-            const item = await this.tokenizeImageFile(
-              fullPath,
-              nextTokenCounter++,
-              benchmark,
-            );
-            if (item) item.meta.sourceHash = sourceHash;
-            imageItemsByIndex[idx] = item;
+          const cachedItems = await tryReuse(fullPath, true, sourceHash);
+          // generate token - document
+          const items =
+            cachedItems ?? (await this.tokenizeDocumentFile(fullPath, nextTokenCounter, benchmark));
+          for (const item of items) {
+            if (!cachedItems) item.meta.sourceHash = sourceHash;
+            await persistTokenItem(item);
+            documentTokens++;
           }
+          if (!cachedItems) nextTokenCounter += items.length;
         } catch (err) {
-          console.error(`Skipping image file "${fullPath}" due to processing error:`, err);
+          console.error(`Skipping document file "${fullPath}" due to processing error:`, err);
         }
       }
-    });
-    await Promise.all(workers);
 
-    for (const item of imageItemsByIndex) {
-      if (item) {
-        archiveItems.push(item);
-        imageTokens++;
+      // Release reuse cache before finalizing archive
+      existingTokens.clear();
+      existingEngine = null;
+
+      if (!zipWriter) {
+        const tManifest = Bun.nanoseconds();
+        await Bun.write(`${dataDir}/_index.json`, JSON.stringify(dirManifestRecords, null, 2));
+        dirWriteNs += Bun.nanoseconds() - tManifest;
+        benchmark.recordArchiveWrite(dirTotalBytes, dirWriteNs);
+
+        benchmark.printMetrics();
+
+        return {
+          totalTokens: dirManifestRecords.length,
+          imageTokens,
+          documentTokens,
+          reusedTokens,
+          archiveBytes: dirTotalBytes,
+          elapsedMs: Math.round((performance.now() - t0) * 100) / 100,
+          benchmarkReport: benchmark.getReport(),
+        };
       }
-    }
 
-    for (const fullPath of documentPaths) {
+      const { totalBytes, tokenCount, writeElapsedNs } = await zipWriter.finalize();
+      const tCommit = Bun.nanoseconds();
+      // Zero-copy OS file commit from staging ZIP -> final archive path
+      await Bun.write(this.config.outputZipPath, Bun.file(stagingZipPath));
       try {
-        const sourceHash = await this.hashSourceFile(fullPath, benchmark);
-        const cachedItems = await tryReuse(fullPath, true, sourceHash);
-        // generate token - document
-        const items =
-          cachedItems ?? (await this.tokenizeDocumentFile(fullPath, nextTokenCounter, benchmark));
-        for (const item of items) {
-          if (!cachedItems) item.meta.sourceHash = sourceHash;
-          archiveItems.push(item);
-          documentTokens++;
-        }
-        if (!cachedItems) nextTokenCounter += items.length;
-      } catch (err) {
-        console.error(`Skipping document file "${fullPath}" due to processing error:`, err);
-      }
-    }
-
-    if (!this.isZipMode()) {
-      const dataDir = this.config.dataDirectory || "./data";
-      let totalBytes = 0;
-      const manifestRecords: SerializedManifestEntry[] = [];
-      const tWrite0 = Bun.nanoseconds();
-
-      for (const item of archiveItems) {
-        await Bun.write(`${dataDir}/${item.entryName}`, item.tokenBytes);
-        totalBytes += item.tokenBytes.length;
-
-        manifestRecords.push({
-          id: item.meta.id,
-          entryName: item.entryName,
-          filename: item.meta.filename,
-          sourcePath: item.meta.sourcePath,
-          mimeType: item.meta.mimeType,
-          page: item.meta.page,
-          totalPages: item.meta.totalPages,
-          width: item.meta.width,
-          height: item.meta.height,
-          originalFileSize: item.meta.originalFileSize,
-          ...(item.meta.sourceHash ? { sourceHash: item.meta.sourceHash } : {}),
-          previewFormat: item.meta.previewFormat,
-          flags: item.meta.flags,
-          ocrText: item.meta.ocrText,
-          createdAt: item.meta.createdAt,
-          localHeaderOffset: 0,
-          dataOffset: 0,
-          compressedSize: item.tokenBytes.length,
-          uncompressedSize: item.tokenBytes.length,
-          compressionMethod: 0,
-          crc32: 0,
-          merkleRootHex: item.meta.merkleRootHex,
-          snarkVerified: item.meta.snarkVerified,
-          vqHex: vqGridToHex(item.meta.vqIndices),
-          ...(item.meta.dinoEmbedding
-            ? { dinoHex: dinoEmbeddingToHex(item.meta.dinoEmbedding) }
-            : {}),
-          ...(item.meta.embeddingModelId !== undefined
-            ? { embeddingModelId: item.meta.embeddingModelId }
-            : {}),
-          ...(item.meta.bgeEmbedding
-            ? { bgeHex: bgeEmbeddingToHex(item.meta.bgeEmbedding) }
-            : {}),
-          ...(item.meta.bgeModelId !== undefined
-            ? { bgeModelId: item.meta.bgeModelId }
-            : {}),
-        });
-      }
-
-      await Bun.write(`${dataDir}/_index.json`, JSON.stringify(manifestRecords, null, 2));
-      const writeNs = Bun.nanoseconds() - tWrite0;
-      benchmark.recordArchiveWrite(totalBytes, writeNs);
+        await Bun.file(stagingZipPath).delete();
+      } catch { }
+      const totalWriteNs = writeElapsedNs + (Bun.nanoseconds() - tCommit);
+      benchmark.recordArchiveWrite(totalBytes, totalWriteNs);
 
       benchmark.printMetrics();
 
       return {
-        totalTokens: archiveItems.length,
+        totalTokens: tokenCount,
         imageTokens,
         documentTokens,
         reusedTokens,
@@ -1167,25 +1204,12 @@ export class Win11TokenPipeline {
         elapsedMs: Math.round((performance.now() - t0) * 100) / 100,
         benchmarkReport: benchmark.getReport(),
       };
+    } catch (err) {
+      if (zipWriter) {
+        await zipWriter.abort();
+      }
+      throw err;
     }
-
-    const { totalBytes, tokenCount, writeElapsedNs } = await writeNativeTokenZipArchive(
-      this.config.outputZipPath,
-      archiveItems,
-    );
-    benchmark.recordArchiveWrite(totalBytes, writeElapsedNs);
-
-    benchmark.printMetrics();
-
-    return {
-      totalTokens: tokenCount,
-      imageTokens,
-      documentTokens,
-      reusedTokens,
-      archiveBytes: totalBytes,
-      elapsedMs: Math.round((performance.now() - t0) * 100) / 100,
-      benchmarkReport: benchmark.getReport(),
-    };
   }
 
 
